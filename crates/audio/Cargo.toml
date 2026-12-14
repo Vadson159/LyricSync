@@ -1,0 +1,36 @@
+[package]
+name = "lyricsync-audio"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+rust-version.workspace = true
+description = "Pure-Rust audio download cascade, decoding, resampling, and Wav2Vec2 DSP preparation"
+
+[dependencies]
+lyricsync-core = { path = "../core" }
+reqwest.workspace = true
+rubato = "4.0"
+rusty-opus = "1.2"
+rusty_aac = "2.3"
+serde.workspace = true
+serde_json.workspace = true
+symphonia = { version = "0.6", default-features = false, features = [
+    "opt-simd",
+    "all-meta",
+    "adpcm",
+    "flac",
+    "isomp4",
+    "mkv",
+    "mp3",
+    "ogg",
+    "pcm",
+    "vorbis",
+    "wav",
+] }
+thiserror.workspace = true
+tokio = { workspace = true, features = ["io-util", "process", "rt", "time"] }
+
+[dev-dependencies]
+tempfile.workspace = true
+tokio = { version = "1", features = ["io-util", "macros", "net", "rt-multi-thread", "time"] }

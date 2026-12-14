@@ -1,0 +1,51 @@
+# Rust build artifacts
+/target/
+/dist/
+/dist-downloads/
+/release-out/
+**/*.rs.bk
+*.pdb
+
+# Windows OS & build artifacts
+Thumbs.db
+ehthumbs.db
+Desktop.ini
+$RECYCLE.BIN/
+*.lnk
+*.dll
+*.lib
+*.exp
+*.msi
+*.tmp
+*.bak
+*.log
+
+# ONNX models & staged downloads (fetched at runtime, never committed)
+*.onnx
+*.onnx.data
+*.ort
+*.download
+*.part
+
+# SQLite databases & journals
+*.db
+*.db-shm
+*.db-wal
+*.db-journal
+*.sqlite
+*.sqlite3
+*.sqlite-shm
+*.sqlite-wal
+*.sqlite-journal
+*.sqlite3-shm
+*.sqlite3-wal
+*.sqlite3-journal
+
+# IDE & agent artifacts
+.antigravity/
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+.DS_Store

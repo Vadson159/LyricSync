@@ -1,0 +1,27 @@
+[package]
+name = "lyricsync-text"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+rust-version.workspace = true
+description = "Multilingual lyric normalization, script detection, and tokenization for forced alignment"
+
+[dependencies]
+icu_segmenter = "2.4"
+jieba-rs = { version = "0.12", default-features = false }
+lindera = { version = "7.4", default-features = false, features = ["mmap"] }
+lyricsync-core = { path = "../core" }
+pinyin = { version = "0.11", default-features = false, features = ["plain", "heteronym"] }
+reqwest.workspace = true
+roxmltree = "0.20"
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio = { version = "1", features = ["macros", "rt", "sync", "time"] }
+unicode-normalization = "0.1"
+uroman = "0.7"
+
+[dev-dependencies]
+tempfile.workspace = true
+tokio = { version = "1", features = ["io-util", "macros", "net", "rt-multi-thread", "time"] }

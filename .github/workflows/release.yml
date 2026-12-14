@@ -1,0 +1,313 @@
+name: Release Windows x64
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Release tag label (defaults to Cargo.toml version, e.g. v0.2.0)"
+        required: false
+        default: ""
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+  ORT_VERSION: "1.22.0"
+
+jobs:
+  build-and-release:
+    name: Build & Package Windows x64
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Install Rust stable toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+          components: clippy
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Verify workspace (check, test, clippy)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          cargo check --workspace --locked
+          cargo test --workspace --locked
+          cargo clippy --workspace --all-targets --locked -- -D warnings
+
+      - name: Build Windows x64 release binaries
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          cargo build --release --locked --target x86_64-pc-windows-msvc `
+            -p lyricsync-agent `
+            -p lyricsync-worker `
+            -p lyricsync-setup
+
+      - name: Resolve release tag & SemVer
+        id: meta
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ("${{ github.ref_type }}" -eq "tag") {
+            $tag = "${{ github.ref_name }}"
+          } elseif (-not [string]::IsNullOrWhiteSpace("${{ inputs.version }}")) {
+            $tag = "${{ inputs.version }}".Trim()
+            if (-not $tag.StartsWith("v")) {
+              $tag = "v$tag"
+            }
+          } else {
+            $toml = Get-Content Cargo.toml -Raw
+            if ($toml -match '(?m)^\s*version\s*=\s*"([^"]+)"') {
+              $tag = "v$($Matches[1])"
+            } else {
+              $tag = "v0.1.0"
+            }
+          }
+          $semver = $tag -replace '^[vV]', ''
+          "tag=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "semver=$semver" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          Write-Host "Packaging release tag=$tag (semver=$semver)"
+
+      - name: Stage flat release payload & runtime dependencies
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $ProgressPreference = 'SilentlyContinue'
+
+          $dl = Join-Path $PWD "dist-downloads"
+          $stage = Join-Path $PWD "dist/staging"
+          $stageApp = Join-Path $stage "spicetify-app"
+          if (Test-Path -LiteralPath $stage) {
+            Remove-Item -LiteralPath $stage -Recurse -Force
+          }
+          New-Item -ItemType Directory -Path $dl, $stage, $stageApp -Force | Out-Null
+
+          $headers = @{ "User-Agent" = "LyricSync-Release-CI" }
+          if ($env:GH_TOKEN) {
+            $headers["Authorization"] = "Bearer $($env:GH_TOKEN)"
+          }
+
+          # 1. Copy compiled Rust release binaries (clean flat layout at archive root)
+          $releaseDir = "target/x86_64-pc-windows-msvc/release"
+          Copy-Item "$releaseDir/lyricsync-setup.exe" (Join-Path $stage "lyricsync-setup.exe")
+          Copy-Item "$releaseDir/lyricsync-agent.exe" (Join-Path $stage "lyricsync-agent.exe")
+          Copy-Item "$releaseDir/lyricsync-worker.exe" (Join-Path $stage "lyricsync-worker.exe")
+
+          # 2. Copy pure-JS Spicetify Custom App + LICENSE + README.md
+          Copy-Item "spicetify-app/*" $stageApp -Recurse -Force
+          Copy-Item "LICENSE" (Join-Path $stage "LICENSE")
+          Copy-Item "README.md" (Join-Path $stage "README.md")
+
+          # 3. Fetch ONNX Runtime CPU-only DLL (`onnxruntime-win-x64-<ver>.zip`)
+          $ortVer = $env:ORT_VERSION
+          $ortZip = Join-Path $dl "onnxruntime-win-x64-$ortVer.zip"
+          $ortExtract = Join-Path $dl "ort"
+          $ortUrl = "https://github.com/microsoft/onnxruntime/releases/download/v$ortVer/onnxruntime-win-x64-$ortVer.zip"
+          Write-Host "Downloading ONNX Runtime CPU $ortVer..."
+          Invoke-WebRequest -Uri $ortUrl -OutFile $ortZip
+          Expand-Archive -Path $ortZip -DestinationPath $ortExtract -Force
+          $ortDll = Get-ChildItem -Path $ortExtract -Recurse -Filter "onnxruntime.dll" | Select-Object -First 1
+          if (-not $ortDll) {
+            throw "onnxruntime.dll not found inside $ortUrl"
+          }
+          Copy-Item $ortDll.FullName (Join-Path $stage "onnxruntime.dll")
+
+          # 4. Fetch unpacked `--onedir` yt-dlp (`yt-dlp_win.zip`) and verify SHA-256
+          Write-Host "Fetching latest yt-dlp_win.zip..."
+          $ytRel = Invoke-RestMethod -Uri "https://api.github.com/repos/yt-dlp/yt-dlp/releases/latest" -Headers $headers
+          $ytZipAsset = $ytRel.assets | Where-Object { $_.name -ieq "yt-dlp_win.zip" } | Select-Object -First 1
+          if (-not $ytZipAsset) {
+            throw "yt-dlp_win.zip asset missing in release $($ytRel.tag_name)"
+          }
+          $ytZip = Join-Path $dl "yt-dlp_win.zip"
+          Invoke-WebRequest -Uri $ytZipAsset.browser_download_url -OutFile $ytZip
+
+          $ytSumsAsset = $ytRel.assets | Where-Object { $_.name -ieq "SHA2-256SUMS" } | Select-Object -First 1
+          if ($ytSumsAsset) {
+            $sumsText = (Invoke-WebRequest -Uri $ytSumsAsset.browser_download_url).Content
+            $expectedLine = ($sumsText -split "`n") | Where-Object { $_ -match '(?i)\s+\*?yt-dlp_win\.zip\s*$' } | Select-Object -First 1
+            if ($expectedLine) {
+              $expectedHash = ($expectedLine.Trim() -split '\s+')[0].ToLowerInvariant()
+              $actualHash = (Get-FileHash -Path $ytZip -Algorithm SHA256).Hash.ToLowerInvariant()
+              if ($actualHash -ne $expectedHash) {
+                throw "SHA-256 mismatch for yt-dlp_win.zip: expected $expectedHash, got $actualHash"
+              }
+              Write-Host "Verified yt-dlp_win.zip SHA-256: $actualHash"
+            }
+          }
+
+          $ytExtract = Join-Path $dl "yt-dlp-extract"
+          Expand-Archive -Path $ytZip -DestinationPath $ytExtract -Force
+          $ytExe = Get-ChildItem -Path $ytExtract -Recurse -Filter "yt-dlp.exe" | Select-Object -First 1
+          if (-not $ytExe) {
+            throw "yt-dlp.exe not found inside yt-dlp_win.zip"
+          }
+          $stageYt = Join-Path $stage "yt-dlp"
+          New-Item -ItemType Directory -Path $stageYt -Force | Out-Null
+          Copy-Item -Path (Join-Path $ytExe.DirectoryName "*") -Destination $stageYt -Recurse -Force
+
+          # 5. Fetch QuickJS-NG (`qjs-windows-x86_64.exe` -> `qjs.exe`)
+          Write-Host "Fetching latest QuickJS-NG Windows x64 binary..."
+          $qjsRel = Invoke-RestMethod -Uri "https://api.github.com/repos/quickjs-ng/quickjs/releases/latest" -Headers $headers
+          $qjsAsset = $qjsRel.assets | Where-Object { $_.name -ieq "qjs-windows-x86_64.exe" } | Select-Object -First 1
+          if (-not $qjsAsset) {
+            $qjsAsset = $qjsRel.assets | Where-Object { $_.name -imatch '^qjs[-_].*win.*(x86_64|x64|amd64).*\.exe$' } | Select-Object -First 1
+          }
+          if (-not $qjsAsset) {
+            throw "QuickJS-NG Windows x64 binary not found in release $($qjsRel.tag_name)"
+          }
+          Invoke-WebRequest -Uri $qjsAsset.browser_download_url -OutFile (Join-Path $stage "qjs.exe")
+
+      - name: Verify staged flat layout & asInvoker manifest
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $stage = Join-Path $PWD "dist/staging"
+          $required = @(
+            "lyricsync-setup.exe",
+            "lyricsync-agent.exe",
+            "lyricsync-worker.exe",
+            "onnxruntime.dll",
+            "qjs.exe",
+            "yt-dlp/yt-dlp.exe",
+            "spicetify-app/manifest.json",
+            "spicetify-app/index.js",
+            "spicetify-app/sidebar-card.js",
+            "spicetify-app/style.css",
+            "spicetify-app/token.js",
+            "LICENSE",
+            "README.md"
+          )
+          foreach ($rel in $required) {
+            $full = Join-Path $stage $rel
+            if (-not (Test-Path -LiteralPath $full -PathType Leaf)) {
+              throw "Missing required release file: $rel"
+            }
+          }
+
+          # Verify embedded `asInvoker` manifest prevents Windows UAC heuristic on lyricsync-setup.exe
+          $setupBytes = [System.IO.File]::ReadAllBytes((Join-Path $stage "lyricsync-setup.exe"))
+          $setupAscii = [System.Text.Encoding]::ASCII.GetString($setupBytes)
+          if (-not ($setupAscii -match 'requestedExecutionLevel\s+level="asInvoker"')) {
+            throw "lyricsync-setup.exe is missing embedded asInvoker application manifest"
+          }
+          Write-Host "All staged flat release files and asInvoker manifest verified."
+
+      - name: Create flat release archive, SHA256SUMS, and update.json
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Add-Type -AssemblyName System.IO.Compression
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+
+          $tag = "${{ steps.meta.outputs.tag }}"
+          $semver = "${{ steps.meta.outputs.semver }}"
+          $repo = "${{ github.repository }}"
+          $zipName = "LyricSync-$tag-win-x64.zip"
+          $stage = Join-Path $PWD "dist/staging"
+          $outDir = Join-Path $PWD "release-out"
+          New-Item -ItemType Directory -Path $outDir -Force | Out-Null
+
+          $zipPath = Join-Path $outDir $zipName
+          if (Test-Path -LiteralPath $zipPath) {
+            Remove-Item -LiteralPath $zipPath -Force
+          }
+
+          # Build clean flat ZIP with RFC-compliant forward slashes directly from dist/staging
+          $stagePrefix = (Resolve-Path -LiteralPath $stage).Path.TrimEnd('\', '/') + '\'
+          $zipArchive = [System.IO.Compression.ZipFile]::Open($zipPath, [System.IO.Compression.ZipArchiveMode]::Create)
+          try {
+            $files = Get-ChildItem -LiteralPath $stage -Recurse -File
+            foreach ($f in $files) {
+              $relEntry = $f.FullName.Substring($stagePrefix.Length).Replace('\', '/')
+              [System.IO.Compression.ZipFileExtensions]::CreateEntryFromFile(
+                $zipArchive,
+                $f.FullName,
+                $relEntry,
+                [System.IO.Compression.CompressionLevel]::Optimal
+              ) | Out-Null
+            }
+          } finally {
+            $zipArchive.Dispose()
+          }
+
+          $hash = (Get-FileHash -LiteralPath $zipPath -Algorithm SHA256).Hash.ToLowerInvariant()
+          $sizeBytes = [int64](Get-Item -LiteralPath $zipPath).Length
+          $publishedAt = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
+          $downloadUrl = "https://github.com/$repo/releases/download/$tag/$zipName"
+
+          # Derive concise changelog summary from recent commits since previous tag
+          $notes = "LyricSync $tag release"
+          try {
+            $prevTag = (& git describe --tags --abbrev=0 "HEAD^" 2>$null | Select-Object -First 1)
+            if (-not [string]::IsNullOrWhiteSpace($prevTag)) {
+              $subjects = & git log "$prevTag..HEAD" --pretty=format:"- %s" -n 8 2>$null
+            } else {
+              $subjects = & git log --pretty=format:"- %s" -n 5 2>$null
+            }
+            if ($subjects) {
+              $joined = ($subjects -join "`n").Trim()
+              if (-not [string]::IsNullOrWhiteSpace($joined)) {
+                $notes = $joined
+              }
+            }
+          } catch {
+            Write-Host "Using default release notes."
+          }
+
+          $manifestObj = [ordered]@{
+            version      = $semver
+            tag          = $tag
+            published_at = $publishedAt
+            notes        = $notes
+            download_url = $downloadUrl
+            sha256       = $hash
+            size_bytes   = $sizeBytes
+          }
+          $updateJsonPath = Join-Path $outDir "update.json"
+          $updateJsonText = ($manifestObj | ConvertTo-Json -Depth 4) + "`n"
+          [System.IO.File]::WriteAllText($updateJsonPath, $updateJsonText, [System.Text.UTF8Encoding]::new($false))
+
+          # Sanity-verify generated update.json before upload
+          $parsed = Get-Content -LiteralPath $updateJsonPath -Raw | ConvertFrom-Json
+          if ($parsed.version -ne $semver -or $parsed.sha256 -ne $hash -or [int64]$parsed.size_bytes -ne $sizeBytes) {
+            throw "Generated update.json failed integrity sanity check"
+          }
+
+          "$hash  $zipName" | Out-File -FilePath (Join-Path $outDir "SHA256SUMS.txt") -Encoding ascii
+          Write-Host "Packaged $zipName ($sizeBytes bytes, sha256=$hash)"
+          Write-Host "Generated update.json -> $downloadUrl"
+
+      - name: Upload build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: LyricSync-${{ steps.meta.outputs.tag }}-win-x64
+          path: |
+            release-out/*.zip
+            release-out/update.json
+            release-out/SHA256SUMS.txt
+          if-no-files-found: error
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: |
+            release-out/*.zip
+            release-out/update.json
+            release-out/SHA256SUMS.txt
