@@ -54,6 +54,189 @@ const __lyricsyncRender = (function () {
     { id: "openai/gpt-oss-20b", label: "GPT-OSS 20B (Fast)" },
   ];
 
+  const FONT_PRESETS = [
+    { id: "default", label: "Spotify Default", stack: "var(--font-family, inherit)" },
+    { id: "segoe", label: "Segoe UI / System", stack: '"Segoe UI", system-ui, -apple-system, sans-serif' },
+    { id: "geometric", label: "Modern Sans (Trebuchet)", stack: '"Segoe UI Variable", "Trebuchet MS", "Montserrat", sans-serif' },
+    { id: "humanist", label: "Clean Sans (Verdana)", stack: '"Verdana", "Tahoma", sans-serif' },
+    { id: "serif", label: "Editorial Serif (Georgia)", stack: '"Georgia", "Cambria", "Times New Roman", serif' },
+    { id: "mono", label: "Monospace (Consolas)", stack: '"Cascadia Mono", "Consolas", "Courier New", monospace' },
+    { id: "custom", label: "Custom System Font...", stack: "" },
+  ];
+
+  const DEFAULT_LYRICS_STYLE = Object.freeze({
+    lyrics_font_family: "default",
+    lyrics_custom_font: "",
+    lyrics_font_size: 100,
+    sidebar_font_size: 100,
+    lyrics_font_weight: 700,
+    lyrics_line_height: 142,
+    lyrics_letter_spacing: -15,
+    lyrics_align: "left",
+    lyrics_active_color: "",
+    lyrics_inactive_opacity: 38,
+    translation_font_family: "same",
+    translation_custom_font: "",
+    translation_font_size: 72,
+    translation_font_weight: 500,
+    translation_italic: false,
+    translation_color: "",
+    translation_opacity: 78,
+    translation_spacing: 3,
+  });
+
+  function sanitizeCustomFontName(raw) {
+    if (typeof raw !== "string") return "";
+    return raw
+      .replace(/[^0-9A-Za-z\u00C0-\u024F\u0400-\u04FF _-]/g, "")
+      .trim()
+      .replace(/\s+/g, " ")
+      .slice(0, 80);
+  }
+
+  function sanitizeHexColor(raw) {
+    if (typeof raw !== "string") return "";
+    const trimmed = raw.trim();
+    if (!trimmed) return "";
+    const hex = trimmed.startsWith("#") ? trimmed.slice(1) : trimmed;
+    if (/^[0-9a-fA-F]{6}$/.test(hex)) {
+      return "#" + hex.toLowerCase();
+    }
+    if (/^[0-9a-fA-F]{3}$/.test(hex)) {
+      return (
+        "#" +
+        hex
+          .toLowerCase()
+          .split("")
+          .map((c) => c + c)
+          .join("")
+      );
+    }
+    return "";
+  }
+
+  function clampNumber(val, min, max, fallback) {
+    const n = Number(val);
+    if (!Number.isFinite(n)) return fallback;
+    return Math.max(min, Math.min(max, Math.round(n)));
+  }
+
+  function normalizeLyricsStyle(raw) {
+    const src = raw && typeof raw === "object" ? raw : {};
+    const validLyricsPresets = new Set(["default", "segoe", "geometric", "humanist", "serif", "mono", "custom"]);
+    const validTrPresets = new Set(["same", "default", "segoe", "geometric", "humanist", "serif", "mono", "custom"]);
+
+    const lfRaw = typeof src.lyrics_font_family === "string" ? src.lyrics_font_family.trim().toLowerCase() : "default";
+    const tfRaw = typeof src.translation_font_family === "string" ? src.translation_font_family.trim().toLowerCase() : "same";
+    const alignRaw = typeof src.lyrics_align === "string" ? src.lyrics_align.trim().toLowerCase() : "left";
+
+    const lWeight = clampNumber(src.lyrics_font_weight, 400, 800, 700);
+    const tWeight = clampNumber(src.translation_font_weight, 400, 700, 500);
+
+    return {
+      lyrics_font_family: validLyricsPresets.has(lfRaw) ? lfRaw : "default",
+      lyrics_custom_font: sanitizeCustomFontName(src.lyrics_custom_font),
+      lyrics_font_size: clampNumber(src.lyrics_font_size, 70, 180, 100),
+      sidebar_font_size: clampNumber(src.sidebar_font_size, 70, 160, 100),
+      lyrics_font_weight: Math.round(lWeight / 100) * 100,
+      lyrics_line_height: clampNumber(src.lyrics_line_height, 115, 200, 142),
+      lyrics_letter_spacing: clampNumber(src.lyrics_letter_spacing, -40, 120, -15),
+      lyrics_align: alignRaw === "center" || alignRaw === "right" ? alignRaw : "left",
+      lyrics_active_color: sanitizeHexColor(src.lyrics_active_color),
+      lyrics_inactive_opacity: clampNumber(src.lyrics_inactive_opacity, 15, 85, 38),
+      translation_font_family: validTrPresets.has(tfRaw) ? tfRaw : "same",
+      translation_custom_font: sanitizeCustomFontName(src.translation_custom_font),
+      translation_font_size: clampNumber(src.translation_font_size, 50, 120, 72),
+      translation_font_weight: Math.round(tWeight / 100) * 100,
+      translation_italic: Boolean(src.translation_italic),
+      translation_color: sanitizeHexColor(src.translation_color),
+      translation_opacity: clampNumber(src.translation_opacity, 30, 100, 78),
+      translation_spacing: clampNumber(src.translation_spacing, 0, 16, 3),
+    };
+  }
+
+  function resolveFontStack(preset, customFont, inheritedStack) {
+    if (preset === "same" && inheritedStack) {
+      return inheritedStack;
+    }
+    if (preset === "custom") {
+      const clean = sanitizeCustomFontName(customFont);
+      if (clean) {
+        return '"' + clean + '", var(--font-family, system-ui, sans-serif)';
+      }
+      return "var(--font-family, inherit)";
+    }
+    const found = FONT_PRESETS.find((p) => p.id === preset);
+    return found && found.stack ? found.stack : "var(--font-family, inherit)";
+  }
+
+  function hexToRgba(hex, alpha) {
+    const clean = sanitizeHexColor(hex);
+    if (!clean) return "";
+    const r = parseInt(clean.slice(1, 3), 16);
+    const g = parseInt(clean.slice(3, 5), 16);
+    const b = parseInt(clean.slice(5, 7), 16);
+    return "rgba(" + r + ", " + g + ", " + b + ", " + alpha.toFixed(2) + ")";
+  }
+
+  function buildMainStyleInlineVars(style) {
+    const s = normalizeLyricsStyle(style);
+    const lyricsFont = resolveFontStack(s.lyrics_font_family, s.lyrics_custom_font, null);
+    const trFont = resolveFontStack(s.translation_font_family, s.translation_custom_font, lyricsFont);
+    const inactiveOp = s.lyrics_inactive_opacity / 100;
+    const pastOp = Math.min(0.88, inactiveOp + 0.18);
+    const activeColor = s.lyrics_active_color || "var(--ls-text)";
+    const dimColor = s.lyrics_active_color
+      ? hexToRgba(s.lyrics_active_color, inactiveOp)
+      : "rgba(var(--spice-rgb-text, 255, 255, 255), " + inactiveOp.toFixed(2) + ")";
+    const origin =
+      s.lyrics_align === "center"
+        ? "center center"
+        : s.lyrics_align === "right"
+          ? "right center"
+          : "left center";
+
+    return {
+      "--ls-lyrics-font": lyricsFont,
+      "--ls-lyrics-scale": (s.lyrics_font_size / 100).toFixed(2),
+      "--ls-lyrics-weight": String(s.lyrics_font_weight),
+      "--ls-lyrics-line-height": (s.lyrics_line_height / 100).toFixed(2),
+      "--ls-lyrics-letter-spacing": (s.lyrics_letter_spacing / 1000).toFixed(3) + "em",
+      "--ls-lyrics-align": s.lyrics_align,
+      "--ls-lyrics-origin": origin,
+      "--ls-lyrics-active-color": activeColor,
+      "--ls-lyrics-dim-color": dimColor,
+      "--ls-lyrics-inactive-opacity": inactiveOp.toFixed(2),
+      "--ls-lyrics-past-opacity": pastOp.toFixed(2),
+      "--ls-tr-font": trFont,
+      "--ls-tr-scale": (s.translation_font_size / 100).toFixed(2) + "em",
+      "--ls-tr-scale-num": (s.translation_font_size / 100).toFixed(2),
+      "--ls-tr-weight": String(s.translation_font_weight),
+      "--ls-tr-style": s.translation_italic ? "italic" : "normal",
+      "--ls-tr-color": s.translation_color || activeColor,
+      "--ls-tr-opacity": (s.translation_opacity / 100).toFixed(2),
+      "--ls-tr-gap": s.translation_spacing + "px",
+    };
+  }
+
+  function applyGlobalStyleVars(style) {
+    if (typeof document === "undefined" || !document.documentElement) return;
+    const vars = buildMainStyleInlineVars(style);
+    const rootEl = document.documentElement;
+    rootEl.style.setProperty("--ls-global-lyrics-font", vars["--ls-lyrics-font"]);
+    rootEl.style.setProperty("--ls-global-lyrics-scale", vars["--ls-lyrics-scale"]);
+    rootEl.style.setProperty("--ls-global-lyrics-weight", vars["--ls-lyrics-weight"]);
+    rootEl.style.setProperty("--ls-global-lyrics-line-height", vars["--ls-lyrics-line-height"]);
+    rootEl.style.setProperty("--ls-global-lyrics-letter-spacing", vars["--ls-lyrics-letter-spacing"]);
+    rootEl.style.setProperty("--ls-global-lyrics-align", vars["--ls-lyrics-align"]);
+    if (style && style.lyrics_active_color) {
+      rootEl.style.setProperty("--ls-global-lyrics-active-color", style.lyrics_active_color);
+    } else {
+      rootEl.style.removeProperty("--ls-global-lyrics-active-color");
+    }
+    rootEl.style.setProperty("--ls-global-lyrics-inactive-opacity", vars["--ls-lyrics-inactive-opacity"]);
+  }
+
   // Strict module-private agent discovery state (in-memory only, never persisted to browser storage)
   const agentSession = {
     activePort: null,
@@ -1833,6 +2016,11 @@ const __lyricsyncRender = (function () {
       const [translateSettingsBusy, setTranslateSettingsBusy] = useState(false);
       const [translateFeedback, setTranslateFeedback] = useState(null);
 
+      // Lyrics & translation typography/style settings (persisted in SQLite `settings`, synced across all views)
+      const [lyricsStyle, setLyricsStyle] = useState(DEFAULT_LYRICS_STYLE);
+      const [showStyleDrawer, setShowStyleDrawer] = useState(false);
+      const [topbarNeedsOffset, setTopbarNeedsOffset] = useState(false);
+
       // Active track translations (non-blocking background state, 1-to-1 aligned with displayed lines)
       const [translations, setTranslations] = useState([]);
       const [translationStatus, setTranslationStatus] = useState("idle"); // idle | loading | ok | same_language | no_api_key | rate_limited | error
@@ -1887,6 +2075,8 @@ const __lyricsyncRender = (function () {
       const currentTrackRef = useRef(null);
       const autoSyncEnabledRef = useRef(true);
       const translateEnabledRef = useRef(false);
+      const lyricsStyleRef = useRef(DEFAULT_LYRICS_STYLE);
+      const styleSaveTimerRef = useRef(null);
       const translateSeqRef = useRef(0);
       const lastTranslateReqKeyRef = useRef("");
       const forceRefreshTranslateRef = useRef(false);
@@ -1923,6 +2113,7 @@ const __lyricsyncRender = (function () {
       offsetMsRef.current = offsetMs;
       autoSyncEnabledRef.current = autoSyncEnabled;
       translateEnabledRef.current = translateEnabled;
+      lyricsStyleRef.current = lyricsStyle;
 
       const applySettingsSnapshot = useCallback((data, broadcast) => {
         if (!data || typeof data !== "object") return;
@@ -1951,9 +2142,19 @@ const __lyricsyncRender = (function () {
         if (data.groq_key_preview !== undefined) {
           setGroqKeyPreview(typeof data.groq_key_preview === "string" ? data.groq_key_preview : null);
         }
+        if (data.style && typeof data.style === "object") {
+          const normalizedStyle = normalizeLyricsStyle(data.style);
+          lyricsStyleRef.current = normalizedStyle;
+          setLyricsStyle(normalizedStyle);
+          applyGlobalStyleVars(normalizedStyle);
+        }
         if (broadcast && typeof window !== "undefined" && typeof CustomEvent === "function") {
           try {
-            window.dispatchEvent(new CustomEvent(SETTINGS_SYNC_EVENT, { detail: data }));
+            window.dispatchEvent(
+              new CustomEvent(SETTINGS_SYNC_EVENT, {
+                detail: Object.assign({}, data, { _source: "main" }),
+              })
+            );
           } catch (_) {
             // ignore
           }
@@ -3103,6 +3304,50 @@ const __lyricsyncRender = (function () {
         translateNonce,
       ]);
 
+      // Ensure Spotify's `.main-topBar-container` never traps clicks on `.lyricsync-header`,
+      // and detect legacy Spotify layouts where visible topbar buttons actually occupy the top 64px.
+      useEffect(() => {
+        if (typeof document === "undefined") return undefined;
+        const mainView = document.querySelector(".Root__main-view");
+        if (mainView) {
+          mainView.classList.add("lyricsync-active-view");
+          const topBar = mainView.querySelector(".main-topBar-container");
+          if (topBar) {
+            const buttons = topBar.querySelectorAll("button, a");
+            let hasVisibleControl = false;
+            for (let i = 0; i < buttons.length; i += 1) {
+              const rect = buttons[i].getBoundingClientRect();
+              if (rect.width > 4 && rect.height > 4) {
+                hasVisibleControl = true;
+                break;
+              }
+            }
+            setTopbarNeedsOffset(hasVisibleControl);
+          }
+        }
+        return () => {
+          if (mainView) {
+            mainView.classList.remove("lyricsync-active-view");
+          }
+        };
+      }, []);
+
+      // Receive bidirectional settings updates (e.g. style edits made in the right-sidebar mini window)
+      useEffect(() => {
+        if (typeof window === "undefined" || typeof window.addEventListener !== "function") {
+          return undefined;
+        }
+        const onExternalSettings = (ev) => {
+          const data = ev && ev.detail;
+          if (!data || typeof data !== "object" || data._source === "main") return;
+          applySettingsSnapshot(data, false);
+        };
+        window.addEventListener(SETTINGS_SYNC_EVENT, onExternalSettings);
+        return () => {
+          window.removeEventListener(SETTINGS_SYNC_EVENT, onExternalSettings);
+        };
+      }, [applySettingsSnapshot]);
+
       // ----------------------------------------------------------------------
       // Mount / Unmount & Spotify Player Event Subscriptions
       // ----------------------------------------------------------------------
@@ -3146,6 +3391,10 @@ const __lyricsyncRender = (function () {
           if (scrollResumeTimerRef.current !== null) {
             clearTimeout(scrollResumeTimerRef.current);
             scrollResumeTimerRef.current = null;
+          }
+          if (styleSaveTimerRef.current !== null) {
+            clearTimeout(styleSaveTimerRef.current);
+            styleSaveTimerRef.current = null;
           }
           if (rafIdRef.current) {
             cancelAnimationFrame(rafIdRef.current);
@@ -3239,6 +3488,7 @@ const __lyricsyncRender = (function () {
         setTranslateFeedback(null);
 
         if (nextValue && !hasGroqKey) {
+          setShowStyleDrawer(false);
           setShowTranslateDrawer(true);
         }
 
@@ -3254,6 +3504,58 @@ const __lyricsyncRender = (function () {
         }
         applySettingsSnapshot(res.data, true);
       }, [translateSettingsBusy, hasGroqKey, applySettingsSnapshot]);
+
+      const updateStyleFields = useCallback(
+        (partial, immediateSave) => {
+          const merged = normalizeLyricsStyle(
+            Object.assign({}, lyricsStyleRef.current, partial)
+          );
+          lyricsStyleRef.current = merged;
+          setLyricsStyle(merged);
+          applyGlobalStyleVars(merged);
+
+          if (typeof window !== "undefined" && typeof CustomEvent === "function") {
+            try {
+              window.dispatchEvent(
+                new CustomEvent(SETTINGS_SYNC_EVENT, {
+                  detail: { style: merged, _source: "main" },
+                })
+              );
+            } catch (_) {
+              // ignore
+            }
+          }
+
+          if (styleSaveTimerRef.current !== null) {
+            clearTimeout(styleSaveTimerRef.current);
+            styleSaveTimerRef.current = null;
+          }
+
+          const persist = () => {
+            styleSaveTimerRef.current = null;
+            agentPostSettings({ style: lyricsStyleRef.current }).then((res) => {
+              if (!mountedRef.current || !res || !res.ok || !res.data) return;
+              if (res.data.style) {
+                const confirmed = normalizeLyricsStyle(res.data.style);
+                lyricsStyleRef.current = confirmed;
+                setLyricsStyle(confirmed);
+                applyGlobalStyleVars(confirmed);
+              }
+            });
+          };
+
+          if (immediateSave) {
+            persist();
+          } else {
+            styleSaveTimerRef.current = setTimeout(persist, 220);
+          }
+        },
+        []
+      );
+
+      const handleResetStyle = useCallback(() => {
+        updateStyleFields(DEFAULT_LYRICS_STYLE, true);
+      }, [updateStyleFields]);
 
       const handleSelectTargetLang = useCallback(
         async (langCode) => {
@@ -3304,6 +3606,9 @@ const __lyricsyncRender = (function () {
         const patch = {};
         if (keyTrimmed) {
           patch.groq_api_key = keyTrimmed;
+          if (!translateEnabledRef.current) {
+            patch.translate_enabled = true;
+          }
         }
         if (baseTrimmed !== groqApiBase) {
           patch.groq_api_base = baseTrimmed;
@@ -3885,6 +4190,7 @@ const __lyricsyncRender = (function () {
                       disabled: translateSettingsBusy,
                       onClick: () => {
                         setTranslateFeedback(null);
+                        setShowStyleDrawer(false);
                         setShowTranslateDrawer((prev) => !prev);
                       },
                       "aria-expanded": showTranslateDrawer ? "true" : "false",
@@ -3894,6 +4200,21 @@ const __lyricsyncRender = (function () {
                   )
                 )
               : null,
+            h(
+              "button",
+              {
+                type: "button",
+                className:
+                  "lyricsync-btn" + (showStyleDrawer ? " lyricsync-btn--active" : ""),
+                onClick: () => {
+                  setShowTranslateDrawer(false);
+                  setShowStyleDrawer((prev) => !prev);
+                },
+                "aria-expanded": showStyleDrawer ? "true" : "false",
+                title: "Customize lyrics and translation font, size, color, and alignment across all views",
+              },
+              "Aa Style"
+            ),
             agentStatus === "ready"
               ? h(
                   "button",
@@ -4088,6 +4409,471 @@ const __lyricsyncRender = (function () {
           statusText
             ? h("div", { className: statusClass }, statusText)
             : null
+        );
+      }
+
+      function renderStyleDrawer() {
+        if (!showStyleDrawer) return null;
+        const s = lyricsStyle;
+        const weightsLyrics = [
+          { value: 400, label: "Regular (400)" },
+          { value: 500, label: "Medium (500)" },
+          { value: 600, label: "SemiBold (600)" },
+          { value: 700, label: "Bold (700)" },
+          { value: 800, label: "ExtraBold (800)" },
+        ];
+        const weightsTr = [
+          { value: 400, label: "Regular (400)" },
+          { value: 500, label: "Medium (500)" },
+          { value: 600, label: "SemiBold (600)" },
+          { value: 700, label: "Bold (700)" },
+        ];
+
+        return h(
+          "section",
+          {
+            className: "lyricsync-style-drawer",
+            "aria-label": "Lyrics and translation style settings",
+          },
+          h(
+            "div",
+            { className: "lyricsync-style-drawer-head" },
+            h("h2", { className: "lyricsync-style-drawer-title" }, "Text & Translation Style (All Views)"),
+            h(
+              "div",
+              { className: "lyricsync-toolbar-group" },
+              h(
+                "button",
+                {
+                  type: "button",
+                  className: "lyricsync-btn lyricsync-btn--sm lyricsync-btn--ghost",
+                  onClick: handleResetStyle,
+                },
+                "Reset Defaults"
+              ),
+              h(
+                "button",
+                {
+                  type: "button",
+                  className: "lyricsync-btn lyricsync-btn--sm lyricsync-btn--ghost",
+                  onClick: () => setShowStyleDrawer(false),
+                },
+                "Close"
+              )
+            )
+          ),
+          h(
+            "div",
+            { className: "lyricsync-style-preview" },
+            h("span", { className: "lyricsync-style-preview-orig" }, "Sample lyrics line \u2014 live preview"),
+            h("span", { className: "lyricsync-style-preview-tr" }, "Sample translation line \u2014 \u043F\u0440\u0438\u043C\u0435\u0440 \u043F\u0435\u0440\u0435\u0432\u043E\u0434\u0430")
+          ),
+          h(
+            "div",
+            { className: "lyricsync-style-grid" },
+            // Section 1: Lyrics Text
+            h(
+              "div",
+              { className: "lyricsync-style-section" },
+              h("h3", { className: "lyricsync-style-section-title" }, "Lyrics Text"),
+              h(
+                "div",
+                { className: "lyricsync-style-field" },
+                h("span", { className: "lyricsync-style-field-label" }, "Font"),
+                h(
+                  "div",
+                  { className: "lyricsync-style-field-control" },
+                  h(
+                    "select",
+                    {
+                      className: "lyricsync-select",
+                      style: { width: "100%" },
+                      value: s.lyrics_font_family,
+                      "aria-label": "Lyrics font family",
+                      onChange: (e) => updateStyleFields({ lyrics_font_family: e.target.value }, true),
+                    },
+                    FONT_PRESETS.map((f) => h("option", { key: f.id, value: f.id }, f.label))
+                  )
+                )
+              ),
+              s.lyrics_font_family === "custom"
+                ? h(
+                    "div",
+                    { className: "lyricsync-style-field" },
+                    h("span", { className: "lyricsync-style-field-label" }, "Custom Font"),
+                    h(
+                      "div",
+                      { className: "lyricsync-style-field-control" },
+                      h("input", {
+                        type: "text",
+                        className: "lyricsync-text-input",
+                        value: s.lyrics_custom_font,
+                        placeholder: "e.g. Rubik, Comfortaa, Arial",
+                        "aria-label": "Custom lyrics font name",
+                        onChange: (e) => updateStyleFields({ lyrics_custom_font: e.target.value }, false),
+                      })
+                    )
+                  )
+                : null,
+              h(
+                "div",
+                { className: "lyricsync-style-field" },
+                h("span", { className: "lyricsync-style-field-label" }, "Main Size"),
+                h(
+                  "div",
+                  { className: "lyricsync-style-field-control" },
+                  h("input", {
+                    type: "range",
+                    className: "lyricsync-range",
+                    min: 70,
+                    max: 180,
+                    step: 5,
+                    value: s.lyrics_font_size,
+                    "aria-label": "Main lyrics font size",
+                    onChange: (e) => updateStyleFields({ lyrics_font_size: Number(e.target.value) }, false),
+                  }),
+                  h("span", { className: "lyricsync-style-val" }, s.lyrics_font_size + "%")
+                )
+              ),
+              h(
+                "div",
+                { className: "lyricsync-style-field" },
+                h("span", { className: "lyricsync-style-field-label" }, "Mini Window Size"),
+                h(
+                  "div",
+                  { className: "lyricsync-style-field-control" },
+                  h("input", {
+                    type: "range",
+                    className: "lyricsync-range",
+                    min: 70,
+                    max: 160,
+                    step: 5,
+                    value: s.sidebar_font_size,
+                    "aria-label": "Mini window lyrics font size",
+                    onChange: (e) => updateStyleFields({ sidebar_font_size: Number(e.target.value) }, false),
+                  }),
+                  h("span", { className: "lyricsync-style-val" }, s.sidebar_font_size + "%")
+                )
+              ),
+              h(
+                "div",
+                { className: "lyricsync-style-field" },
+                h("span", { className: "lyricsync-style-field-label" }, "Weight"),
+                h(
+                  "div",
+                  { className: "lyricsync-style-field-control" },
+                  h(
+                    "select",
+                    {
+                      className: "lyricsync-select",
+                      style: { width: "100%" },
+                      value: String(s.lyrics_font_weight),
+                      "aria-label": "Lyrics font weight",
+                      onChange: (e) => updateStyleFields({ lyrics_font_weight: Number(e.target.value) }, true),
+                    },
+                    weightsLyrics.map((w) => h("option", { key: w.value, value: String(w.value) }, w.label))
+                  )
+                )
+              ),
+              h(
+                "div",
+                { className: "lyricsync-style-field" },
+                h("span", { className: "lyricsync-style-field-label" }, "Alignment"),
+                h(
+                  "div",
+                  { className: "lyricsync-style-field-control" },
+                  h(
+                    "div",
+                    { className: "lyricsync-seg-group", role: "group", "aria-label": "Lyrics alignment" },
+                    ["left", "center", "right"].map((al) =>
+                      h(
+                        "button",
+                        {
+                          key: al,
+                          type: "button",
+                          className:
+                            "lyricsync-seg-btn" + (s.lyrics_align === al ? " lyricsync-seg-btn--active" : ""),
+                          onClick: () => updateStyleFields({ lyrics_align: al }, true),
+                        },
+                        al[0].toUpperCase() + al.slice(1)
+                      )
+                    )
+                  )
+                )
+              ),
+              h(
+                "div",
+                { className: "lyricsync-style-field" },
+                h("span", { className: "lyricsync-style-field-label" }, "Line Height"),
+                h(
+                  "div",
+                  { className: "lyricsync-style-field-control" },
+                  h("input", {
+                    type: "range",
+                    className: "lyricsync-range",
+                    min: 115,
+                    max: 200,
+                    step: 5,
+                    value: s.lyrics_line_height,
+                    "aria-label": "Lyrics line height",
+                    onChange: (e) => updateStyleFields({ lyrics_line_height: Number(e.target.value) }, false),
+                  }),
+                  h("span", { className: "lyricsync-style-val" }, (s.lyrics_line_height / 100).toFixed(2))
+                )
+              ),
+              h(
+                "div",
+                { className: "lyricsync-style-field" },
+                h("span", { className: "lyricsync-style-field-label" }, "Letter Spacing"),
+                h(
+                  "div",
+                  { className: "lyricsync-style-field-control" },
+                  h("input", {
+                    type: "range",
+                    className: "lyricsync-range",
+                    min: -40,
+                    max: 120,
+                    step: 5,
+                    value: s.lyrics_letter_spacing,
+                    "aria-label": "Lyrics letter spacing",
+                    onChange: (e) => updateStyleFields({ lyrics_letter_spacing: Number(e.target.value) }, false),
+                  }),
+                  h("span", { className: "lyricsync-style-val" }, (s.lyrics_letter_spacing / 1000).toFixed(3))
+                )
+              ),
+              h(
+                "div",
+                { className: "lyricsync-style-field" },
+                h("span", { className: "lyricsync-style-field-label" }, "Active Color"),
+                h(
+                  "div",
+                  { className: "lyricsync-style-field-control" },
+                  h("input", {
+                    type: "color",
+                    className: "lyricsync-color-input",
+                    value: s.lyrics_active_color || "#ffffff",
+                    "aria-label": "Active lyrics color",
+                    onChange: (e) => updateStyleFields({ lyrics_active_color: e.target.value }, false),
+                  }),
+                  h(
+                    "button",
+                    {
+                      type: "button",
+                      className: "lyricsync-btn lyricsync-btn--sm lyricsync-btn--ghost",
+                      disabled: !s.lyrics_active_color,
+                      onClick: () => updateStyleFields({ lyrics_active_color: "" }, true),
+                    },
+                    s.lyrics_active_color ? "Use Theme" : "Theme"
+                  )
+                )
+              ),
+              h(
+                "div",
+                { className: "lyricsync-style-field" },
+                h("span", { className: "lyricsync-style-field-label" }, "Inactive Opacity"),
+                h(
+                  "div",
+                  { className: "lyricsync-style-field-control" },
+                  h("input", {
+                    type: "range",
+                    className: "lyricsync-range",
+                    min: 15,
+                    max: 85,
+                    step: 5,
+                    value: s.lyrics_inactive_opacity,
+                    "aria-label": "Inactive lyrics opacity",
+                    onChange: (e) => updateStyleFields({ lyrics_inactive_opacity: Number(e.target.value) }, false),
+                  }),
+                  h("span", { className: "lyricsync-style-val" }, s.lyrics_inactive_opacity + "%")
+                )
+              )
+            ),
+            // Section 2: Translation Style
+            h(
+              "div",
+              { className: "lyricsync-style-section" },
+              h("h3", { className: "lyricsync-style-section-title" }, "Translation Style"),
+              h(
+                "div",
+                { className: "lyricsync-style-field" },
+                h("span", { className: "lyricsync-style-field-label" }, "Font"),
+                h(
+                  "div",
+                  { className: "lyricsync-style-field-control" },
+                  h(
+                    "select",
+                    {
+                      className: "lyricsync-select",
+                      style: { width: "100%" },
+                      value: s.translation_font_family,
+                      "aria-label": "Translation font family",
+                      onChange: (e) => updateStyleFields({ translation_font_family: e.target.value }, true),
+                    },
+                    h("option", { key: "same", value: "same" }, "Same as Lyrics"),
+                    FONT_PRESETS.map((f) => h("option", { key: f.id, value: f.id }, f.label))
+                  )
+                )
+              ),
+              s.translation_font_family === "custom"
+                ? h(
+                    "div",
+                    { className: "lyricsync-style-field" },
+                    h("span", { className: "lyricsync-style-field-label" }, "Custom Font"),
+                    h(
+                      "div",
+                      { className: "lyricsync-style-field-control" },
+                      h("input", {
+                        type: "text",
+                        className: "lyricsync-text-input",
+                        value: s.translation_custom_font,
+                        placeholder: "e.g. Segoe UI, Georgia",
+                        "aria-label": "Custom translation font name",
+                        onChange: (e) => updateStyleFields({ translation_custom_font: e.target.value }, false),
+                      })
+                    )
+                  )
+                : null,
+              h(
+                "div",
+                { className: "lyricsync-style-field" },
+                h("span", { className: "lyricsync-style-field-label" }, "Relative Size"),
+                h(
+                  "div",
+                  { className: "lyricsync-style-field-control" },
+                  h("input", {
+                    type: "range",
+                    className: "lyricsync-range",
+                    min: 50,
+                    max: 120,
+                    step: 2,
+                    value: s.translation_font_size,
+                    "aria-label": "Translation font size relative to lyrics",
+                    onChange: (e) => updateStyleFields({ translation_font_size: Number(e.target.value) }, false),
+                  }),
+                  h("span", { className: "lyricsync-style-val" }, s.translation_font_size + "%")
+                )
+              ),
+              h(
+                "div",
+                { className: "lyricsync-style-field" },
+                h("span", { className: "lyricsync-style-field-label" }, "Weight"),
+                h(
+                  "div",
+                  { className: "lyricsync-style-field-control" },
+                  h(
+                    "select",
+                    {
+                      className: "lyricsync-select",
+                      style: { width: "100%" },
+                      value: String(s.translation_font_weight),
+                      "aria-label": "Translation font weight",
+                      onChange: (e) => updateStyleFields({ translation_font_weight: Number(e.target.value) }, true),
+                    },
+                    weightsTr.map((w) => h("option", { key: w.value, value: String(w.value) }, w.label))
+                  )
+                )
+              ),
+              h(
+                "div",
+                { className: "lyricsync-style-field" },
+                h("span", { className: "lyricsync-style-field-label" }, "Style"),
+                h(
+                  "div",
+                  { className: "lyricsync-style-field-control" },
+                  h(
+                    "div",
+                    { className: "lyricsync-seg-group", role: "group", "aria-label": "Translation font style" },
+                    h(
+                      "button",
+                      {
+                        type: "button",
+                        className:
+                          "lyricsync-seg-btn" + (!s.translation_italic ? " lyricsync-seg-btn--active" : ""),
+                        onClick: () => updateStyleFields({ translation_italic: false }, true),
+                      },
+                      "Normal"
+                    ),
+                    h(
+                      "button",
+                      {
+                        type: "button",
+                        className:
+                          "lyricsync-seg-btn" + (s.translation_italic ? " lyricsync-seg-btn--active" : ""),
+                        onClick: () => updateStyleFields({ translation_italic: true }, true),
+                      },
+                      "Italic"
+                    )
+                  )
+                )
+              ),
+              h(
+                "div",
+                { className: "lyricsync-style-field" },
+                h("span", { className: "lyricsync-style-field-label" }, "Color"),
+                h(
+                  "div",
+                  { className: "lyricsync-style-field-control" },
+                  h("input", {
+                    type: "color",
+                    className: "lyricsync-color-input",
+                    value: s.translation_color || "#b3b3b3",
+                    "aria-label": "Translation color",
+                    onChange: (e) => updateStyleFields({ translation_color: e.target.value }, false),
+                  }),
+                  h(
+                    "button",
+                    {
+                      type: "button",
+                      className: "lyricsync-btn lyricsync-btn--sm lyricsync-btn--ghost",
+                      disabled: !s.translation_color,
+                      onClick: () => updateStyleFields({ translation_color: "" }, true),
+                    },
+                    s.translation_color ? "Use Theme" : "Theme"
+                  )
+                )
+              ),
+              h(
+                "div",
+                { className: "lyricsync-style-field" },
+                h("span", { className: "lyricsync-style-field-label" }, "Opacity"),
+                h(
+                  "div",
+                  { className: "lyricsync-style-field-control" },
+                  h("input", {
+                    type: "range",
+                    className: "lyricsync-range",
+                    min: 30,
+                    max: 100,
+                    step: 5,
+                    value: s.translation_opacity,
+                    "aria-label": "Translation opacity",
+                    onChange: (e) => updateStyleFields({ translation_opacity: Number(e.target.value) }, false),
+                  }),
+                  h("span", { className: "lyricsync-style-val" }, s.translation_opacity + "%")
+                )
+              ),
+              h(
+                "div",
+                { className: "lyricsync-style-field" },
+                h("span", { className: "lyricsync-style-field-label" }, "Gap"),
+                h(
+                  "div",
+                  { className: "lyricsync-style-field-control" },
+                  h("input", {
+                    type: "range",
+                    className: "lyricsync-range",
+                    min: 0,
+                    max: 16,
+                    step: 1,
+                    value: s.translation_spacing,
+                    "aria-label": "Translation top spacing",
+                    onChange: (e) => updateStyleFields({ translation_spacing: Number(e.target.value) }, false),
+                  }),
+                  h("span", { className: "lyricsync-style-val" }, s.translation_spacing + " px")
+                )
+              )
+            )
+          )
         );
       }
 
@@ -4961,11 +5747,19 @@ const __lyricsyncRender = (function () {
         );
       }
 
+      const rootStyleVars = buildMainStyleInlineVars(lyricsStyle);
+
       return h(
         "div",
-        { className: "lyricsync-root" },
+        {
+          className:
+            "lyricsync-root" + (topbarNeedsOffset ? " lyricsync-root--topbar-offset" : ""),
+          style: rootStyleVars,
+          "data-align": lyricsStyle.lyrics_align,
+        },
         renderHeader(),
         renderTranslateDrawer(),
+        renderStyleDrawer(),
         renderToolbar(),
         renderPublishReviewStrip(),
         renderTopBanner(),

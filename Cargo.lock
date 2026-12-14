@@ -1224,7 +1224,7 @@ checksum = "5d15f86d12da44cd8d4ec3c73984537eb7f4cadcb9776a575a0a8a05ca11005c"
 
 [[package]]
 name = "lyricsync-agent"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "flate2",
  "getrandom 0.2.17",
@@ -1251,7 +1251,7 @@ dependencies = [
 
 [[package]]
 name = "lyricsync-audio"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "lyricsync-core",
  "reqwest",
@@ -1268,7 +1268,7 @@ dependencies = [
 
 [[package]]
 name = "lyricsync-core"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "base64 0.22.1",
  "ed25519-dalek",
@@ -1286,7 +1286,7 @@ dependencies = [
 
 [[package]]
 name = "lyricsync-setup"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "flate2",
  "getrandom 0.2.17",
@@ -1303,7 +1303,7 @@ dependencies = [
 
 [[package]]
 name = "lyricsync-text"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "icu_segmenter",
  "jieba-rs",
@@ -1323,7 +1323,7 @@ dependencies = [
 
 [[package]]
 name = "lyricsync-worker"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "clap",
  "lyricsync-audio",

@@ -48,6 +48,330 @@ pub const KEY_GROQ_API_BASE: &str = "groq_api_base";
 /// Setting key for preferred translation model (default `"openai/gpt-oss-120b"`).
 pub const KEY_GROQ_MODEL: &str = "groq_model";
 
+/// Setting key for JSON-serialized lyrics & translation typography/style preferences.
+pub const KEY_LYRICS_STYLE: &str = "lyrics_style";
+
+/// Persisted typography & visual styling preferences applied across all lyrics views
+/// (main `/lyricsync` view, right-sidebar mini card, and native fullscreen/cinema lyrics).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LyricsStyleSettings {
+    /// Font preset key (`"default"`, `"segoe"`, `"geometric"`, `"humanist"`, `"serif"`, `"mono"`, `"custom"`).
+    #[serde(default = "default_lyrics_font_family")]
+    pub lyrics_font_family: String,
+    /// Optional sanitized local font family name used when `lyrics_font_family == "custom"`.
+    #[serde(default)]
+    pub lyrics_custom_font: String,
+    /// Main lyrics view font scale in percent (`70..=180`, default `100`).
+    #[serde(default = "default_percent_100")]
+    pub lyrics_font_size: u16,
+    /// Right-sidebar mini-window font scale in percent (`70..=160`, default `100`).
+    #[serde(default = "default_percent_100")]
+    pub sidebar_font_size: u16,
+    /// Lyrics font weight (`400`, `500`, `600`, `700`, `800`; default `700`).
+    #[serde(default = "default_lyrics_font_weight")]
+    pub lyrics_font_weight: u16,
+    /// Lyrics line-height in hundredths (`115..=200`, default `142` => `1.42`).
+    #[serde(default = "default_lyrics_line_height")]
+    pub lyrics_line_height: u16,
+    /// Lyrics letter-spacing in thousandths of `em` (`-40..=120`, default `-15` => `-0.015em`).
+    #[serde(default = "default_lyrics_letter_spacing")]
+    pub lyrics_letter_spacing: i16,
+    /// Horizontal text alignment (`"left"`, `"center"`, `"right"`; default `"left"`).
+    #[serde(default = "default_lyrics_align")]
+    pub lyrics_align: String,
+    /// Optional custom hex color (`#rrggbb`) for active lyrics; empty string uses theme default.
+    #[serde(default)]
+    pub lyrics_active_color: String,
+    /// Inactive lyrics opacity in percent (`15..=85`, default `38`).
+    #[serde(default = "default_lyrics_inactive_opacity")]
+    pub lyrics_inactive_opacity: u8,
+    /// Translation font preset key (`"same"`, `"default"`, `"segoe"`, `"geometric"`, `"humanist"`, `"serif"`, `"mono"`, `"custom"`).
+    #[serde(default = "default_translation_font_family")]
+    pub translation_font_family: String,
+    /// Optional sanitized local font family name used when `translation_font_family == "custom"`.
+    #[serde(default)]
+    pub translation_custom_font: String,
+    /// Translation size relative to lyrics font size in percent (`50..=120`, default `72` => `0.72em`).
+    #[serde(default = "default_translation_font_size")]
+    pub translation_font_size: u16,
+    /// Translation font weight (`400`, `500`, `600`, `700`; default `500`).
+    #[serde(default = "default_translation_font_weight")]
+    pub translation_font_weight: u16,
+    /// Render translation lines in italic style (default `false`).
+    #[serde(default)]
+    pub translation_italic: bool,
+    /// Optional custom hex color (`#rrggbb`) for translation lines; empty string uses theme default.
+    #[serde(default)]
+    pub translation_color: String,
+    /// Translation text opacity in percent (`30..=100`, default `78`).
+    #[serde(default = "default_translation_opacity")]
+    pub translation_opacity: u8,
+    /// Vertical spacing in pixels between original line and translation (`0..=16`, default `3`).
+    #[serde(default = "default_translation_spacing")]
+    pub translation_spacing: u8,
+}
+
+fn default_lyrics_font_family() -> String {
+    "default".to_owned()
+}
+const fn default_percent_100() -> u16 {
+    100
+}
+const fn default_lyrics_font_weight() -> u16 {
+    700
+}
+const fn default_lyrics_line_height() -> u16 {
+    142
+}
+const fn default_lyrics_letter_spacing() -> i16 {
+    -15
+}
+fn default_lyrics_align() -> String {
+    "left".to_owned()
+}
+const fn default_lyrics_inactive_opacity() -> u8 {
+    38
+}
+fn default_translation_font_family() -> String {
+    "same".to_owned()
+}
+const fn default_translation_font_size() -> u16 {
+    72
+}
+const fn default_translation_font_weight() -> u16 {
+    500
+}
+const fn default_translation_opacity() -> u8 {
+    78
+}
+const fn default_translation_spacing() -> u8 {
+    3
+}
+
+impl Default for LyricsStyleSettings {
+    fn default() -> Self {
+        Self {
+            lyrics_font_family: default_lyrics_font_family(),
+            lyrics_custom_font: String::new(),
+            lyrics_font_size: default_percent_100(),
+            sidebar_font_size: default_percent_100(),
+            lyrics_font_weight: default_lyrics_font_weight(),
+            lyrics_line_height: default_lyrics_line_height(),
+            lyrics_letter_spacing: default_lyrics_letter_spacing(),
+            lyrics_align: default_lyrics_align(),
+            lyrics_active_color: String::new(),
+            lyrics_inactive_opacity: default_lyrics_inactive_opacity(),
+            translation_font_family: default_translation_font_family(),
+            translation_custom_font: String::new(),
+            translation_font_size: default_translation_font_size(),
+            translation_font_weight: default_translation_font_weight(),
+            translation_italic: false,
+            translation_color: String::new(),
+            translation_opacity: default_translation_opacity(),
+            translation_spacing: default_translation_spacing(),
+        }
+    }
+}
+
+impl LyricsStyleSettings {
+    /// Clamps numeric bounds and sanitizes font/color strings so invalid or unsafe CSS values
+    /// can never be persisted or emitted to Spotify.
+    #[must_use]
+    pub fn sanitized(mut self) -> Self {
+        self.lyrics_font_family = normalize_font_preset(&self.lyrics_font_family, false);
+        self.lyrics_custom_font = sanitize_custom_font_name(&self.lyrics_custom_font);
+        self.lyrics_font_size = self.lyrics_font_size.clamp(70, 180);
+        self.sidebar_font_size = self.sidebar_font_size.clamp(70, 160);
+        self.lyrics_font_weight = normalize_font_weight(self.lyrics_font_weight, 400, 800, 700);
+        self.lyrics_line_height = self.lyrics_line_height.clamp(115, 200);
+        self.lyrics_letter_spacing = self.lyrics_letter_spacing.clamp(-40, 120);
+        self.lyrics_align = normalize_text_align(&self.lyrics_align);
+        self.lyrics_active_color = sanitize_hex_color(&self.lyrics_active_color);
+        self.lyrics_inactive_opacity = self.lyrics_inactive_opacity.clamp(15, 85);
+
+        self.translation_font_family = normalize_font_preset(&self.translation_font_family, true);
+        self.translation_custom_font = sanitize_custom_font_name(&self.translation_custom_font);
+        self.translation_font_size = self.translation_font_size.clamp(50, 120);
+        self.translation_font_weight =
+            normalize_font_weight(self.translation_font_weight, 400, 700, 500);
+        self.translation_color = sanitize_hex_color(&self.translation_color);
+        self.translation_opacity = self.translation_opacity.clamp(30, 100);
+        self.translation_spacing = self.translation_spacing.clamp(0, 16);
+        self
+    }
+
+    /// Applies a partial [`LyricsStylePatch`] and returns the sanitized result.
+    #[must_use]
+    pub fn apply_patch(mut self, patch: &LyricsStylePatch) -> Self {
+        if let Some(ref v) = patch.lyrics_font_family {
+            self.lyrics_font_family = v.clone();
+        }
+        if let Some(ref v) = patch.lyrics_custom_font {
+            self.lyrics_custom_font = v.clone();
+        }
+        if let Some(v) = patch.lyrics_font_size {
+            self.lyrics_font_size = v;
+        }
+        if let Some(v) = patch.sidebar_font_size {
+            self.sidebar_font_size = v;
+        }
+        if let Some(v) = patch.lyrics_font_weight {
+            self.lyrics_font_weight = v;
+        }
+        if let Some(v) = patch.lyrics_line_height {
+            self.lyrics_line_height = v;
+        }
+        if let Some(v) = patch.lyrics_letter_spacing {
+            self.lyrics_letter_spacing = v;
+        }
+        if let Some(ref v) = patch.lyrics_align {
+            self.lyrics_align = v.clone();
+        }
+        if let Some(ref v) = patch.lyrics_active_color {
+            self.lyrics_active_color = v.clone();
+        }
+        if let Some(v) = patch.lyrics_inactive_opacity {
+            self.lyrics_inactive_opacity = v;
+        }
+        if let Some(ref v) = patch.translation_font_family {
+            self.translation_font_family = v.clone();
+        }
+        if let Some(ref v) = patch.translation_custom_font {
+            self.translation_custom_font = v.clone();
+        }
+        if let Some(v) = patch.translation_font_size {
+            self.translation_font_size = v;
+        }
+        if let Some(v) = patch.translation_font_weight {
+            self.translation_font_weight = v;
+        }
+        if let Some(v) = patch.translation_italic {
+            self.translation_italic = v;
+        }
+        if let Some(ref v) = patch.translation_color {
+            self.translation_color = v.clone();
+        }
+        if let Some(v) = patch.translation_opacity {
+            self.translation_opacity = v;
+        }
+        if let Some(v) = patch.translation_spacing {
+            self.translation_spacing = v;
+        }
+        self.sanitized()
+    }
+}
+
+/// Partial JSON patch for [`LyricsStyleSettings`] accepted inside `POST /settings`.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct LyricsStylePatch {
+    #[serde(default)]
+    pub lyrics_font_family: Option<String>,
+    #[serde(default)]
+    pub lyrics_custom_font: Option<String>,
+    #[serde(default)]
+    pub lyrics_font_size: Option<u16>,
+    #[serde(default)]
+    pub sidebar_font_size: Option<u16>,
+    #[serde(default)]
+    pub lyrics_font_weight: Option<u16>,
+    #[serde(default)]
+    pub lyrics_line_height: Option<u16>,
+    #[serde(default)]
+    pub lyrics_letter_spacing: Option<i16>,
+    #[serde(default)]
+    pub lyrics_align: Option<String>,
+    #[serde(default)]
+    pub lyrics_active_color: Option<String>,
+    #[serde(default)]
+    pub lyrics_inactive_opacity: Option<u8>,
+    #[serde(default)]
+    pub translation_font_family: Option<String>,
+    #[serde(default)]
+    pub translation_custom_font: Option<String>,
+    #[serde(default)]
+    pub translation_font_size: Option<u16>,
+    #[serde(default)]
+    pub translation_font_weight: Option<u16>,
+    #[serde(default)]
+    pub translation_italic: Option<bool>,
+    #[serde(default)]
+    pub translation_color: Option<String>,
+    #[serde(default)]
+    pub translation_opacity: Option<u8>,
+    #[serde(default)]
+    pub translation_spacing: Option<u8>,
+}
+
+fn normalize_font_preset(raw: &str, allow_same: bool) -> String {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "same" if allow_same => "same".to_owned(),
+        "default" => "default".to_owned(),
+        "segoe" | "system" => "segoe".to_owned(),
+        "geometric" => "geometric".to_owned(),
+        "humanist" => "humanist".to_owned(),
+        "serif" => "serif".to_owned(),
+        "mono" | "monospace" => "mono".to_owned(),
+        "custom" => "custom".to_owned(),
+        _ => {
+            if allow_same {
+                "same".to_owned()
+            } else {
+                "default".to_owned()
+            }
+        }
+    }
+}
+
+fn normalize_font_weight(raw: u16, min: u16, max: u16, fallback: u16) -> u16 {
+    let clamped = raw.clamp(min, max);
+    let rounded = ((clamped + 50) / 100) * 100;
+    if rounded >= min && rounded <= max {
+        rounded
+    } else {
+        fallback
+    }
+}
+
+fn normalize_text_align(raw: &str) -> String {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "center" => "center".to_owned(),
+        "right" => "right".to_owned(),
+        _ => "left".to_owned(),
+    }
+}
+
+fn sanitize_custom_font_name(raw: &str) -> String {
+    let cleaned: String = raw
+        .trim()
+        .chars()
+        .filter(|c| c.is_alphanumeric() || matches!(c, ' ' | '-' | '_'))
+        .take(80)
+        .collect();
+    cleaned.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+fn sanitize_hex_color(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    let hex = trimmed.strip_prefix('#').unwrap_or(trimmed);
+    if hex.len() == 6 && hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+        format!("#{}", hex.to_ascii_lowercase())
+    } else if hex.len() == 3 && hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+        let mut expanded = String::with_capacity(7);
+        expanded.push('#');
+        for ch in hex.chars() {
+            let lower = ch.to_ascii_lowercase();
+            expanded.push(lower);
+            expanded.push(lower);
+        }
+        expanded
+    } else {
+        String::new()
+    }
+}
+
 /// Configurable aligner model variant selection policy.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -114,6 +438,9 @@ pub struct AgentSettings {
     /// Never serialized back in full over HTTP `GET /settings`.
     #[serde(skip_serializing, default)]
     pub groq_api_key: String,
+    /// Typography & visual style settings for lyrics and translations across all views.
+    #[serde(default)]
+    pub style: LyricsStyleSettings,
 }
 
 fn default_translate_target_lang() -> String {
@@ -139,6 +466,7 @@ impl Default for AgentSettings {
             groq_api_base: default_groq_api_base(),
             groq_model: default_groq_model(),
             groq_api_key: String::new(),
+            style: LyricsStyleSettings::default(),
         }
     }
 }
@@ -159,6 +487,8 @@ pub struct SettingsResponse {
     pub has_groq_key: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub groq_key_preview: Option<String>,
+    #[serde(default)]
+    pub style: LyricsStyleSettings,
 }
 
 impl From<&AgentSettings> for SettingsResponse {
@@ -175,6 +505,7 @@ impl From<&AgentSettings> for SettingsResponse {
             groq_model: s.groq_model.clone(),
             has_groq_key,
             groq_key_preview: mask_api_key(trimmed_key),
+            style: s.style.clone(),
         }
     }
 }
@@ -248,6 +579,8 @@ pub struct SettingsPatch {
     pub groq_api_base: Option<String>,
     #[serde(default)]
     pub groq_model: Option<String>,
+    #[serde(default)]
+    pub style: Option<LyricsStylePatch>,
 }
 
 /// Errors returned by [`AgentStorage`].
@@ -369,6 +702,11 @@ impl AgentStorage {
                 settings.groq_model = trimmed.to_owned();
             }
         }
+        if let Some(raw) = self.get_raw_setting(KEY_LYRICS_STYLE)?
+            && let Ok(parsed) = serde_json::from_str::<LyricsStyleSettings>(&raw)
+        {
+            settings.style = parsed.sanitized();
+        }
 
         Ok(settings)
     }
@@ -434,6 +772,12 @@ impl AgentStorage {
             };
             current.groq_model = effective.clone();
             self.set_raw_setting(KEY_GROQ_MODEL, &effective)?;
+        }
+        if let Some(ref style_patch) = patch.style {
+            current.style = current.style.apply_patch(style_patch);
+            if let Ok(serialized) = serde_json::to_string(&current.style) {
+                self.set_raw_setting(KEY_LYRICS_STYLE, &serialized)?;
+            }
         }
 
         Ok(current)
@@ -689,5 +1033,86 @@ mod tests {
             AgentCliAction::RunDaemon
         );
         assert!(parse_agent_cli_args(["--set-groq-key"]).is_err());
+    }
+
+    #[test]
+    fn lyrics_style_settings_sanitize_and_persist_in_sqlite() {
+        let tmp = tempfile::tempdir().unwrap();
+        let db_path = tmp.path().join("cache.sqlite");
+
+        {
+            let storage = AgentStorage::open_with_quota(&db_path, DEFAULT_MAX_CACHE_BYTES).unwrap();
+            let defaults = storage.load_settings().unwrap();
+            assert_eq!(defaults.style, LyricsStyleSettings::default());
+            assert_eq!(defaults.style.lyrics_font_family, "default");
+            assert_eq!(defaults.style.lyrics_font_size, 100);
+            assert_eq!(defaults.style.sidebar_font_size, 100);
+            assert_eq!(defaults.style.translation_font_size, 72);
+
+            let updated = storage
+                .apply_settings_patch(&SettingsPatch {
+                    style: Some(LyricsStylePatch {
+                        lyrics_font_family: Some("custom".to_owned()),
+                        lyrics_custom_font: Some("  Rubik; } body { color:red  ".to_owned()),
+                        lyrics_font_size: Some(250), // clamped to 180
+                        sidebar_font_size: Some(50), // clamped to 70
+                        lyrics_font_weight: Some(740), // rounded to 700
+                        lyrics_line_height: Some(165),
+                        lyrics_letter_spacing: Some(25),
+                        lyrics_align: Some("CENTER".to_owned()),
+                        lyrics_active_color: Some("#1DB954".to_owned()),
+                        lyrics_inactive_opacity: Some(50),
+                        translation_font_family: Some("serif".to_owned()),
+                        translation_font_size: Some(85),
+                        translation_font_weight: Some(600),
+                        translation_italic: Some(true),
+                        translation_color: Some("f0a".to_owned()),
+                        translation_opacity: Some(90),
+                        translation_spacing: Some(6),
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                })
+                .unwrap();
+
+            assert_eq!(updated.style.lyrics_font_family, "custom");
+            assert_eq!(updated.style.lyrics_custom_font, "Rubik body colorred");
+            assert_eq!(updated.style.lyrics_font_size, 180);
+            assert_eq!(updated.style.sidebar_font_size, 70);
+            assert_eq!(updated.style.lyrics_font_weight, 700);
+            assert_eq!(updated.style.lyrics_line_height, 165);
+            assert_eq!(updated.style.lyrics_letter_spacing, 25);
+            assert_eq!(updated.style.lyrics_align, "center");
+            assert_eq!(updated.style.lyrics_active_color, "#1db954");
+            assert_eq!(updated.style.lyrics_inactive_opacity, 50);
+            assert_eq!(updated.style.translation_font_family, "serif");
+            assert_eq!(updated.style.translation_font_size, 85);
+            assert_eq!(updated.style.translation_font_weight, 600);
+            assert!(updated.style.translation_italic);
+            assert_eq!(updated.style.translation_color, "#ff00aa");
+            assert_eq!(updated.style.translation_opacity, 90);
+            assert_eq!(updated.style.translation_spacing, 6);
+        }
+
+        // Reopen and verify persistence + partial patch preservation
+        let reopened = AgentStorage::open_with_quota(&db_path, DEFAULT_MAX_CACHE_BYTES).unwrap();
+        let loaded = reopened.load_settings().unwrap();
+        assert_eq!(loaded.style.lyrics_align, "center");
+        assert_eq!(loaded.style.lyrics_active_color, "#1db954");
+        assert!(loaded.style.translation_italic);
+
+        let patched = reopened
+            .apply_settings_patch(&SettingsPatch {
+                style: Some(LyricsStylePatch {
+                    lyrics_active_color: Some("not-a-color".to_owned()),
+                    sidebar_font_size: Some(125),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(patched.style.lyrics_active_color, "");
+        assert_eq!(patched.style.sidebar_font_size, 125);
+        assert_eq!(patched.style.lyrics_align, "center");
     }
 }

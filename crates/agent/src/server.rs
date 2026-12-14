@@ -1574,10 +1574,19 @@ mod tests {
             .unwrap();
         assert!(s.auto_sync_enabled);
 
-        let updated: AgentSettings = client
+        let updated: SettingsResponse = client
             .post(format!("{}/settings", h.base_url))
             .header(TOKEN_HEADER, &h.token)
-            .json(&serde_json::json!({ "auto_sync_enabled": false }))
+            .json(&serde_json::json!({
+                "auto_sync_enabled": false,
+                "style": {
+                    "lyrics_font_family": "serif",
+                    "lyrics_font_size": 125,
+                    "sidebar_font_size": 115,
+                    "lyrics_align": "center",
+                    "translation_italic": true
+                }
+            }))
             .send()
             .await
             .unwrap()
@@ -1585,6 +1594,24 @@ mod tests {
             .await
             .unwrap();
         assert!(!updated.auto_sync_enabled);
+        assert_eq!(updated.style.lyrics_font_family, "serif");
+        assert_eq!(updated.style.lyrics_font_size, 125);
+        assert_eq!(updated.style.sidebar_font_size, 115);
+        assert_eq!(updated.style.lyrics_align, "center");
+        assert!(updated.style.translation_italic);
+
+        let reloaded: SettingsResponse = client
+            .get(format!("{}/settings", h.base_url))
+            .header(TOKEN_HEADER, &h.token)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(reloaded.style.lyrics_font_family, "serif");
+        assert_eq!(reloaded.style.lyrics_font_size, 125);
+        assert!(reloaded.style.translation_italic);
 
         // 2. Seed cached lyrics + save offset via POST /offset
         let uri = "spotify:track:cached123";

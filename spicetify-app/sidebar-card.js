@@ -67,6 +67,116 @@
   const USER_SCROLL_HOLD_MS = 4000;
   const SETTINGS_SYNC_EVENT = "lyricsync:settings-changed";
 
+  const FONT_PRESETS = [
+    { id: "default", label: "Spotify Default", stack: "var(--font-family, inherit)" },
+    { id: "segoe", label: "Segoe UI / System", stack: '"Segoe UI", system-ui, -apple-system, sans-serif' },
+    { id: "geometric", label: "Modern Sans (Trebuchet)", stack: '"Segoe UI Variable", "Trebuchet MS", "Montserrat", sans-serif' },
+    { id: "humanist", label: "Clean Sans (Verdana)", stack: '"Verdana", "Tahoma", sans-serif' },
+    { id: "serif", label: "Editorial Serif (Georgia)", stack: '"Georgia", "Cambria", "Times New Roman", serif' },
+    { id: "mono", label: "Monospace (Consolas)", stack: '"Cascadia Mono", "Consolas", "Courier New", monospace' },
+    { id: "custom", label: "Custom Font...", stack: "" },
+  ];
+
+  const DEFAULT_LYRICS_STYLE = Object.freeze({
+    lyrics_font_family: "default",
+    lyrics_custom_font: "",
+    lyrics_font_size: 100,
+    sidebar_font_size: 100,
+    lyrics_font_weight: 700,
+    lyrics_line_height: 142,
+    lyrics_letter_spacing: -15,
+    lyrics_align: "left",
+    lyrics_active_color: "",
+    lyrics_inactive_opacity: 38,
+    translation_font_family: "same",
+    translation_custom_font: "",
+    translation_font_size: 72,
+    translation_font_weight: 500,
+    translation_italic: false,
+    translation_color: "",
+    translation_opacity: 78,
+    translation_spacing: 3,
+  });
+
+  function sanitizeCustomFontName(raw) {
+    if (typeof raw !== "string") return "";
+    return raw
+      .replace(/[^0-9A-Za-z\u00C0-\u024F\u0400-\u04FF _-]/g, "")
+      .trim()
+      .replace(/\s+/g, " ")
+      .slice(0, 80);
+  }
+
+  function sanitizeHexColor(raw) {
+    if (typeof raw !== "string") return "";
+    const trimmed = raw.trim();
+    if (!trimmed) return "";
+    const hex = trimmed.startsWith("#") ? trimmed.slice(1) : trimmed;
+    if (/^[0-9a-fA-F]{6}$/.test(hex)) return "#" + hex.toLowerCase();
+    if (/^[0-9a-fA-F]{3}$/.test(hex)) {
+      return "#" + hex.toLowerCase().split("").map((c) => c + c).join("");
+    }
+    return "";
+  }
+
+  function clampNumber(val, min, max, fallback) {
+    const n = Number(val);
+    if (!Number.isFinite(n)) return fallback;
+    return Math.max(min, Math.min(max, Math.round(n)));
+  }
+
+  function normalizeLyricsStyle(raw) {
+    const src = raw && typeof raw === "object" ? raw : {};
+    const validLyricsPresets = new Set(["default", "segoe", "geometric", "humanist", "serif", "mono", "custom"]);
+    const validTrPresets = new Set(["same", "default", "segoe", "geometric", "humanist", "serif", "mono", "custom"]);
+    const lfRaw = typeof src.lyrics_font_family === "string" ? src.lyrics_font_family.trim().toLowerCase() : "default";
+    const tfRaw = typeof src.translation_font_family === "string" ? src.translation_font_family.trim().toLowerCase() : "same";
+    const alignRaw = typeof src.lyrics_align === "string" ? src.lyrics_align.trim().toLowerCase() : "left";
+    const lWeight = clampNumber(src.lyrics_font_weight, 400, 800, 700);
+    const tWeight = clampNumber(src.translation_font_weight, 400, 700, 500);
+
+    return {
+      lyrics_font_family: validLyricsPresets.has(lfRaw) ? lfRaw : "default",
+      lyrics_custom_font: sanitizeCustomFontName(src.lyrics_custom_font),
+      lyrics_font_size: clampNumber(src.lyrics_font_size, 70, 180, 100),
+      sidebar_font_size: clampNumber(src.sidebar_font_size, 70, 160, 100),
+      lyrics_font_weight: Math.round(lWeight / 100) * 100,
+      lyrics_line_height: clampNumber(src.lyrics_line_height, 115, 200, 142),
+      lyrics_letter_spacing: clampNumber(src.lyrics_letter_spacing, -40, 120, -15),
+      lyrics_align: alignRaw === "center" || alignRaw === "right" ? alignRaw : "left",
+      lyrics_active_color: sanitizeHexColor(src.lyrics_active_color),
+      lyrics_inactive_opacity: clampNumber(src.lyrics_inactive_opacity, 15, 85, 38),
+      translation_font_family: validTrPresets.has(tfRaw) ? tfRaw : "same",
+      translation_custom_font: sanitizeCustomFontName(src.translation_custom_font),
+      translation_font_size: clampNumber(src.translation_font_size, 50, 120, 72),
+      translation_font_weight: Math.round(tWeight / 100) * 100,
+      translation_italic: Boolean(src.translation_italic),
+      translation_color: sanitizeHexColor(src.translation_color),
+      translation_opacity: clampNumber(src.translation_opacity, 30, 100, 78),
+      translation_spacing: clampNumber(src.translation_spacing, 0, 16, 3),
+    };
+  }
+
+  function resolveFontStack(preset, customFont, inheritedStack) {
+    if (preset === "same" && inheritedStack) return inheritedStack;
+    if (preset === "custom") {
+      const clean = sanitizeCustomFontName(customFont);
+      if (clean) return '"' + clean + '", var(--font-family, system-ui, sans-serif)';
+      return "var(--font-family, inherit)";
+    }
+    const found = FONT_PRESETS.find((p) => p.id === preset);
+    return found && found.stack ? found.stack : "var(--font-family, inherit)";
+  }
+
+  function hexToRgba(hex, alpha) {
+    const clean = sanitizeHexColor(hex);
+    if (!clean) return "";
+    const r = parseInt(clean.slice(1, 3), 16);
+    const g = parseInt(clean.slice(3, 5), 16);
+    const b = parseInt(clean.slice(5, 7), 16);
+    return "rgba(" + r + ", " + g + ", " + b + ", " + alpha.toFixed(2) + ")";
+  }
+
   const agentSession = {
     activePort: null,
     discoveringPromise: null,
@@ -136,8 +246,14 @@
     staticLineEls: [],
     wordSpanMap: new Map(),
 
-    // Adaptive cover tint
+    // Adaptive cover tint, half-height expand, and typography/style state
     tint: null,
+    expanded: false,
+    showStylePanel: false,
+    style: Object.assign({}, DEFAULT_LYRICS_STYLE),
+    styleSaveTimer: null,
+    expandBtnEl: null,
+    styleBtnEl: null,
   };
 
   // ============================================================================
@@ -150,6 +266,22 @@
     style.id = STYLE_ID;
     style.textContent = [
       '[data-lyricsync-replaced="true"] { display: none !important; }',
+      "/* Apply global LyricSync typography styles to Spotify native fullscreen/cinema lyrics too */",
+      ".lyrics-lyrics-container .lyrics-lyrics-contentWrapper {",
+      "  font-family: var(--ls-global-lyrics-font, var(--encore-title-font-stack)) !important;",
+      "  font-weight: var(--ls-global-lyrics-weight, 700) !important;",
+      "  line-height: var(--ls-global-lyrics-line-height, 1.42) !important;",
+      "  letter-spacing: var(--ls-global-lyrics-letter-spacing, -0.015em) !important;",
+      "  text-align: var(--ls-global-lyrics-align, left) !important;",
+      "}",
+      ".lyrics-lyrics-container .lyrics-lyricsContent-lyric {",
+      "  font-size: calc(1em * var(--ls-global-lyrics-scale, 1));",
+      "  opacity: var(--ls-global-lyrics-inactive-opacity, 0.55);",
+      "}",
+      ".lyrics-lyrics-container .lyrics-lyricsContent-lyric.lyrics-lyricsContent-active {",
+      "  color: var(--ls-global-lyrics-active-color, var(--lyrics-color-active)) !important;",
+      "  opacity: 1 !important;",
+      "}",
       "#" + CARD_ID + " {",
       "  --ls-sb-bg: var(--spice-card, #242424);",
       "  --ls-sb-fg: var(--spice-text, #ffffff);",
@@ -158,6 +290,23 @@
       "  --ls-sb-pill-bg: rgba(0, 0, 0, 0.24);",
       "  --ls-sb-border: rgba(255, 255, 255, 0.1);",
       "  --ls-sb-accent: var(--spice-accent, var(--spice-button, #1db954));",
+      "  --ls-sb-lyrics-font: var(--font-family, inherit);",
+      "  --ls-sb-lyrics-scale: 1;",
+      "  --ls-sb-lyrics-weight: 700;",
+      "  --ls-sb-lyrics-line-height: 1.42;",
+      "  --ls-sb-lyrics-letter-spacing: -0.015em;",
+      "  --ls-sb-lyrics-align: left;",
+      "  --ls-sb-active-color: var(--ls-sb-fg);",
+      "  --ls-sb-dim-color: var(--ls-sb-dim);",
+      "  --ls-sb-inactive-opacity: 0.45;",
+      "  --ls-sb-past-opacity: 0.62;",
+      "  --ls-sb-tr-font: var(--ls-sb-lyrics-font);",
+      "  --ls-sb-tr-scale: 0.72em;",
+      "  --ls-sb-tr-weight: 500;",
+      "  --ls-sb-tr-style: normal;",
+      "  --ls-sb-tr-color: var(--ls-sb-fg);",
+      "  --ls-sb-tr-opacity: 0.78;",
+      "  --ls-sb-tr-gap: 3px;",
       "  display: flex;",
       "  flex-direction: column;",
       "  gap: 10px;",
@@ -171,7 +320,16 @@
       "  position: relative;",
       "  overflow: hidden;",
       "  user-select: none;",
-      "  transition: background 280ms ease;",
+      "  transition: background 280ms ease, height 220ms ease;",
+      "}",
+      "#" + CARD_ID + ".lyricsync-sb--expanded {",
+      "  height: var(--ls-sb-expanded-height, 46vh);",
+      "  min-height: 260px;",
+      "}",
+      "#" + CARD_ID + ".lyricsync-sb--expanded .lyricsync-sb-body {",
+      "  flex: 1 1 auto;",
+      "  max-height: none;",
+      "  min-height: 0;",
       "}",
       "#" + CARD_ID + ".lyricsync-sb--theme-surface {",
       "  --ls-sb-muted: var(--spice-subtext, #b3b3b3);",
@@ -204,25 +362,11 @@
       "  color: var(--ls-sb-fg);",
       "  flex-shrink: 0;",
       "}",
-      ".lyricsync-sb-badge {",
+      ".lyricsync-sb-header-actions {",
       "  display: inline-flex;",
       "  align-items: center;",
-      "  max-width: 100%;",
-      "  padding: 2px 7px;",
-      "  border-radius: 9999px;",
-      "  font-size: 0.66rem;",
-      "  font-weight: 600;",
-      "  line-height: 1.25;",
-      "  letter-spacing: 0.01em;",
-      "  background: var(--ls-sb-pill-bg);",
-      "  color: var(--ls-sb-fg);",
-      "  opacity: 0.88;",
-      "  white-space: nowrap;",
-      "  overflow: hidden;",
-      "  text-overflow: ellipsis;",
-      "}",
-      ".lyricsync-sb-badge--accent {",
-      "  color: var(--ls-sb-accent);",
+      "  gap: 6px;",
+      "  flex-shrink: 0;",
       "}",
       ".lyricsync-sb-icon-btn {",
       "  display: inline-flex;",
@@ -234,13 +378,117 @@
       "  border-radius: 50%;",
       "  background: var(--ls-sb-pill-bg);",
       "  color: var(--ls-sb-fg);",
+      "  font-size: 0.72rem;",
+      "  font-weight: 700;",
       "  cursor: pointer;",
       "  flex-shrink: 0;",
-      "  transition: transform 120ms ease, background-color 140ms ease, opacity 140ms ease;",
+      "  transition: transform 120ms ease, background-color 140ms ease, opacity 140ms ease, color 140ms ease;",
       "  opacity: 0.88;",
+      "}",
+      ".lyricsync-sb-icon-btn--active {",
+      "  color: var(--ls-sb-accent);",
+      "  opacity: 1;",
+      "  box-shadow: inset 0 0 0 1px var(--ls-sb-accent);",
       "}",
       ".lyricsync-sb-icon-btn:hover { opacity: 1; transform: scale(1.06); }",
       ".lyricsync-sb-icon-btn:active { transform: scale(0.96); }",
+      ".lyricsync-sb-style-panel {",
+      "  display: flex;",
+      "  flex-direction: column;",
+      "  gap: 7px;",
+      "  padding: 10px;",
+      "  border-radius: 8px;",
+      "  background: rgba(0, 0, 0, 0.28);",
+      "  border: 1px solid var(--ls-sb-border);",
+      "  max-height: 220px;",
+      "  overflow-y: auto;",
+      "  flex-shrink: 0;",
+      "  scrollbar-width: thin;",
+      "  user-select: text;",
+      "}",
+      ".lyricsync-sb-style-group-title {",
+      "  font-size: 0.66rem;",
+      "  font-weight: 700;",
+      "  text-transform: uppercase;",
+      "  letter-spacing: 0.04em;",
+      "  color: var(--ls-sb-accent);",
+      "  margin-top: 2px;",
+      "}",
+      ".lyricsync-sb-style-row {",
+      "  display: flex;",
+      "  align-items: center;",
+      "  justify-content: space-between;",
+      "  gap: 6px;",
+      "}",
+      ".lyricsync-sb-style-label {",
+      "  font-size: 0.7rem;",
+      "  font-weight: 600;",
+      "  color: var(--ls-sb-fg);",
+      "  opacity: 0.82;",
+      "  flex-shrink: 0;",
+      "}",
+      ".lyricsync-sb-style-ctrl {",
+      "  display: flex;",
+      "  align-items: center;",
+      "  gap: 5px;",
+      "  flex: 1 1 auto;",
+      "  justify-content: flex-end;",
+      "  min-width: 0;",
+      "}",
+      ".lyricsync-sb-select, .lyricsync-sb-input {",
+      "  max-width: 150px;",
+      "  width: 100%;",
+      "  padding: 3px 6px;",
+      "  border-radius: 5px;",
+      "  border: 1px solid var(--ls-sb-border);",
+      "  background: rgba(0, 0, 0, 0.36);",
+      "  color: var(--ls-sb-fg);",
+      "  font-family: inherit;",
+      "  font-size: 0.7rem;",
+      "  outline: none;",
+      "}",
+      ".lyricsync-sb-select option { background: #181818; color: #ffffff; }",
+      ".lyricsync-sb-range {",
+      "  flex: 1 1 68px;",
+      "  min-width: 56px;",
+      "  accent-color: var(--ls-sb-accent);",
+      "  cursor: pointer;",
+      "}",
+      ".lyricsync-sb-val {",
+      "  font-size: 0.66rem;",
+      "  font-weight: 600;",
+      "  font-variant-numeric: tabular-nums;",
+      "  min-width: 34px;",
+      "  text-align: right;",
+      "  opacity: 0.9;",
+      "}",
+      ".lyricsync-sb-color {",
+      "  width: 24px;",
+      "  height: 20px;",
+      "  padding: 0;",
+      "  border: 1px solid var(--ls-sb-border);",
+      "  border-radius: 4px;",
+      "  background: transparent;",
+      "  cursor: pointer;",
+      "}",
+      ".lyricsync-sb-seg {",
+      "  display: inline-flex;",
+      "  border-radius: 5px;",
+      "  border: 1px solid var(--ls-sb-border);",
+      "  overflow: hidden;",
+      "}",
+      ".lyricsync-sb-seg-btn {",
+      "  border: none;",
+      "  background: rgba(0, 0, 0, 0.25);",
+      "  color: var(--ls-sb-fg);",
+      "  opacity: 0.72;",
+      "  font-size: 0.68rem;",
+      "  font-weight: 600;",
+      "  padding: 2px 7px;",
+      "  cursor: pointer;",
+      "}",
+      ".lyricsync-sb-seg-btn + .lyricsync-sb-seg-btn { border-left: 1px solid var(--ls-sb-border); }",
+      ".lyricsync-sb-seg-btn--active { opacity: 1; background: rgba(255, 255, 255, 0.2); color: var(--ls-sb-accent); }",
       ".lyricsync-sb-body {",
       "  position: relative;",
       "  max-height: 224px;",
@@ -263,70 +511,83 @@
       "  margin: 0;",
       "  padding: 2px 4px;",
       "  border-radius: 6px;",
-      "  font-size: 0.98rem;",
-      "  font-weight: 700;",
-      "  line-height: 1.42;",
-      "  color: var(--ls-sb-muted);",
+      "  font-family: var(--ls-sb-lyrics-font);",
+      "  font-size: calc(0.98rem * var(--ls-sb-lyrics-scale, 1));",
+      "  font-weight: var(--ls-sb-lyrics-weight, 700);",
+      "  line-height: var(--ls-sb-lyrics-line-height, 1.42);",
+      "  letter-spacing: var(--ls-sb-lyrics-letter-spacing, -0.015em);",
+      "  text-align: var(--ls-sb-lyrics-align, left);",
+      "  color: var(--ls-sb-active-color, var(--ls-sb-fg));",
+      "  opacity: var(--ls-sb-inactive-opacity, 0.48);",
       "  cursor: pointer;",
       "  white-space: pre-wrap;",
       "  word-break: break-word;",
       "  transition: color 180ms ease, opacity 180ms ease, background-color 140ms ease;",
       "}",
-      ".lyricsync-sb-line:hover { color: var(--ls-sb-fg); background: rgba(255, 255, 255, 0.07); }",
-      ".lyricsync-sb-line--past { opacity: 0.62; }",
-      ".lyricsync-sb-line--active { color: var(--ls-sb-fg); opacity: 1; }",
-      ".lyricsync-sb-line--active.lyricsync-sb-line--word-synced { color: var(--ls-sb-dim); }",
-      ".lyricsync-sb-line[dir=\"rtl\"], .lyricsync-sb-static-line[dir=\"rtl\"] { direction: rtl; text-align: right; }",
+      ".lyricsync-sb-line:hover { color: var(--ls-sb-active-color, var(--ls-sb-fg)); opacity: 0.86; background: rgba(255, 255, 255, 0.07); }",
+      ".lyricsync-sb-line--past { opacity: var(--ls-sb-past-opacity, 0.62); }",
+      ".lyricsync-sb-line--active { color: var(--ls-sb-active-color, var(--ls-sb-fg)); opacity: 1; }",
+      ".lyricsync-sb-line--active.lyricsync-sb-line--word-synced { color: var(--ls-sb-dim-color, var(--ls-sb-dim)); opacity: 1; }",
+      ".lyricsync-sb-line[dir=\"rtl\"], .lyricsync-sb-static-line[dir=\"rtl\"] { direction: rtl; }",
+      "#" + CARD_ID + ":not([data-align=\"center\"]):not([data-align=\"right\"]) .lyricsync-sb-line[dir=\"rtl\"], #" + CARD_ID + ":not([data-align=\"center\"]):not([data-align=\"right\"]) .lyricsync-sb-static-line[dir=\"rtl\"] { text-align: right; }",
       ".lyricsync-sb-word {",
       "  display: inline;",
       "  white-space: pre-wrap;",
-      "  background-image: linear-gradient(90deg, var(--ls-sb-fg) 0%, var(--ls-sb-fg) var(--ls-sb-fill, 0%), var(--ls-sb-dim) var(--ls-sb-fill, 0%), var(--ls-sb-dim) 100%);",
+      "  background-image: linear-gradient(90deg, var(--ls-sb-active-color, var(--ls-sb-fg)) 0%, var(--ls-sb-active-color, var(--ls-sb-fg)) var(--ls-sb-fill, 0%), var(--ls-sb-dim-color, var(--ls-sb-dim)) var(--ls-sb-fill, 0%), var(--ls-sb-dim-color, var(--ls-sb-dim)) 100%);",
       "  -webkit-background-clip: text;",
       "  background-clip: text;",
       "  color: transparent;",
       "  -webkit-text-fill-color: transparent;",
       "}",
       ".lyricsync-sb-line[dir=\"rtl\"] .lyricsync-sb-word {",
-      "  background-image: linear-gradient(270deg, var(--ls-sb-fg) 0%, var(--ls-sb-fg) var(--ls-sb-fill, 0%), var(--ls-sb-dim) var(--ls-sb-fill, 0%), var(--ls-sb-dim) 100%);",
+      "  background-image: linear-gradient(270deg, var(--ls-sb-active-color, var(--ls-sb-fg)) 0%, var(--ls-sb-active-color, var(--ls-sb-fg)) var(--ls-sb-fill, 0%), var(--ls-sb-dim-color, var(--ls-sb-dim)) var(--ls-sb-fill, 0%), var(--ls-sb-dim-color, var(--ls-sb-dim)) 100%);",
       "}",
-      ".lyricsync-sb-word--sung { color: var(--ls-sb-fg); -webkit-text-fill-color: var(--ls-sb-fg); background-image: none; }",
-      ".lyricsync-sb-word--upcoming { color: var(--ls-sb-dim); -webkit-text-fill-color: var(--ls-sb-dim); background-image: none; }",
+      ".lyricsync-sb-word--sung { color: var(--ls-sb-active-color, var(--ls-sb-fg)); -webkit-text-fill-color: var(--ls-sb-active-color, var(--ls-sb-fg)); background-image: none; }",
+      ".lyricsync-sb-word--upcoming { color: var(--ls-sb-dim-color, var(--ls-sb-dim)); -webkit-text-fill-color: var(--ls-sb-dim-color, var(--ls-sb-dim)); background-image: none; }",
       ".lyricsync-sb-line-orig { display: block; }",
       ".lyricsync-sb-translation {",
       "  display: block;",
-      "  margin-top: 2px;",
-      "  font-size: 0.72em;",
-      "  font-weight: 500;",
+      "  margin-top: var(--ls-sb-tr-gap, 3px);",
+      "  font-family: var(--ls-sb-tr-font, var(--ls-sb-lyrics-font));",
+      "  font-size: var(--ls-sb-tr-scale, 0.72em);",
+      "  font-weight: var(--ls-sb-tr-weight, 500);",
+      "  font-style: var(--ls-sb-tr-style, normal);",
       "  line-height: 1.32;",
-      "  color: var(--ls-sb-dim);",
-      "  opacity: 0.88;",
+      "  letter-spacing: 0;",
+      "  color: var(--ls-sb-tr-color, var(--ls-sb-fg));",
+      "  opacity: var(--ls-sb-tr-opacity, 0.78);",
       "  -webkit-text-fill-color: currentColor;",
       "  transition: color 180ms ease, opacity 180ms ease;",
       "}",
-      ".lyricsync-sb-line--past .lyricsync-sb-translation { opacity: 0.7; }",
-      ".lyricsync-sb-line--active .lyricsync-sb-translation { color: var(--ls-sb-fg); opacity: 0.78; }",
+      ".lyricsync-sb-line--active .lyricsync-sb-translation { color: var(--ls-sb-tr-color, var(--ls-sb-fg)); opacity: var(--ls-sb-tr-opacity, 0.78); }",
       ".lyricsync-sb-translation[dir=\"ltr\"] { direction: ltr; }",
       ".lyricsync-sb-translation[dir=\"rtl\"] { direction: rtl; }",
       ".lyricsync-sb-static-line {",
       "  margin: 0;",
       "  padding: 1px 2px;",
-      "  font-size: 0.88rem;",
-      "  font-weight: 600;",
-      "  line-height: 1.48;",
-      "  color: var(--ls-sb-fg);",
-      "  opacity: 0.86;",
+      "  font-family: var(--ls-sb-lyrics-font);",
+      "  font-size: calc(0.88rem * var(--ls-sb-lyrics-scale, 1));",
+      "  font-weight: var(--ls-sb-lyrics-weight, 600);",
+      "  line-height: calc(var(--ls-sb-lyrics-line-height, 1.42) + 0.08);",
+      "  letter-spacing: var(--ls-sb-lyrics-letter-spacing, 0);",
+      "  text-align: var(--ls-sb-lyrics-align, left);",
+      "  color: var(--ls-sb-active-color, var(--ls-sb-fg));",
+      "  opacity: 0.88;",
       "  white-space: pre-wrap;",
       "  word-break: break-word;",
       "  user-select: text;",
       "}",
       ".lyricsync-sb-static-translation {",
       "  display: block;",
-      "  margin-top: 2px;",
-      "  font-size: 0.72em;",
-      "  font-weight: 500;",
+      "  margin-top: var(--ls-sb-tr-gap, 3px);",
+      "  font-family: var(--ls-sb-tr-font, var(--ls-sb-lyrics-font));",
+      "  font-size: var(--ls-sb-tr-scale, 0.72em);",
+      "  font-weight: var(--ls-sb-tr-weight, 500);",
+      "  font-style: var(--ls-sb-tr-style, normal);",
       "  line-height: 1.35;",
-      "  color: var(--ls-sb-muted);",
-      "  opacity: 0.88;",
+      "  letter-spacing: 0;",
+      "  color: var(--ls-sb-tr-color, var(--ls-sb-muted));",
+      "  opacity: var(--ls-sb-tr-opacity, 0.84);",
       "}",
       ".lyricsync-sb-compact-row {",
       "  display: flex;",
@@ -986,31 +1247,18 @@
       : { kind: "not_applicable", reasons: [] };
   }
 
-  function formatCompactBadge() {
-    if (state.viewKind === "synced" && state.lines.length > 0) {
-      const base = state.sourceLabel || "Synced";
-      if (base === "Local AI") {
-        if (state.publishStatus.kind === "published") {
-          return { text: "Local AI \u00B7 LRCLIB", accent: true };
-        }
-        if (state.publishStatus.kind === "publishing") {
-          return { text: "Local AI \u00B7 Publishing\u2026", accent: true };
-        }
-        if (state.publishStatus.kind === "held_for_review") {
-          return { text: "Local AI \u00B7 Local", accent: false };
-        }
-        return {
-          text: state.syncMode === "word_synced" ? "Local AI \u00B7 Word" : "Local AI \u00B7 Line",
-          accent: state.syncMode === "word_synced",
-        };
-      }
-      const tier = state.syncMode === "word_synced" ? "Word" : "Line";
-      return { text: base + " \u00B7 " + tier, accent: state.syncMode === "word_synced" };
-    }
-    if (state.viewKind === "static" && state.staticText) {
-      return { text: (state.sourceLabel || "Plain") + " \u00B7 Static", accent: false };
-    }
-    return { text: "", accent: false };
+  function hasCustomSidebarStyle() {
+    const s = state.style || DEFAULT_LYRICS_STYLE;
+    return (
+      s.lyrics_font_family !== DEFAULT_LYRICS_STYLE.lyrics_font_family ||
+      s.sidebar_font_size !== DEFAULT_LYRICS_STYLE.sidebar_font_size ||
+      s.lyrics_font_weight !== DEFAULT_LYRICS_STYLE.lyrics_font_weight ||
+      s.lyrics_line_height !== DEFAULT_LYRICS_STYLE.lyrics_line_height ||
+      s.lyrics_letter_spacing !== DEFAULT_LYRICS_STYLE.lyrics_letter_spacing ||
+      s.lyrics_align !== DEFAULT_LYRICS_STYLE.lyrics_align ||
+      Boolean(s.lyrics_active_color) ||
+      s.lyrics_inactive_opacity !== DEFAULT_LYRICS_STYLE.lyrics_inactive_opacity
+    );
   }
 
   // ============================================================================
@@ -1133,6 +1381,115 @@
       card.style.removeProperty("--ls-sb-bg");
       card.style.removeProperty("--ls-sb-fg");
     }
+    applyCardStyleVars();
+  }
+
+  function applyGlobalStyleVars(styleObj) {
+    if (typeof document === "undefined" || !document.documentElement) return;
+    const s = normalizeLyricsStyle(styleObj);
+    const lyricsFont = resolveFontStack(s.lyrics_font_family, s.lyrics_custom_font, null);
+    const rootEl = document.documentElement;
+    rootEl.style.setProperty("--ls-global-lyrics-font", lyricsFont);
+    rootEl.style.setProperty("--ls-global-lyrics-scale", (s.lyrics_font_size / 100).toFixed(2));
+    rootEl.style.setProperty("--ls-global-lyrics-weight", String(s.lyrics_font_weight));
+    rootEl.style.setProperty("--ls-global-lyrics-line-height", (s.lyrics_line_height / 100).toFixed(2));
+    rootEl.style.setProperty("--ls-global-lyrics-letter-spacing", (s.lyrics_letter_spacing / 1000).toFixed(3) + "em");
+    rootEl.style.setProperty("--ls-global-lyrics-align", s.lyrics_align);
+    if (s.lyrics_active_color) {
+      rootEl.style.setProperty("--ls-global-lyrics-active-color", s.lyrics_active_color);
+    } else {
+      rootEl.style.removeProperty("--ls-global-lyrics-active-color");
+    }
+    rootEl.style.setProperty("--ls-global-lyrics-inactive-opacity", (s.lyrics_inactive_opacity / 100).toFixed(2));
+  }
+
+  function applyCardStyleVars() {
+    const s = normalizeLyricsStyle(state.style);
+    applyGlobalStyleVars(s);
+    const card = state.cardEl;
+    if (!card) return;
+
+    const lyricsFont = resolveFontStack(s.lyrics_font_family, s.lyrics_custom_font, null);
+    const trFont = resolveFontStack(s.translation_font_family, s.translation_custom_font, lyricsFont);
+    const inactiveOp = s.lyrics_inactive_opacity / 100;
+    const pastOp = Math.min(0.88, inactiveOp + 0.18);
+    const isTinted = Boolean(state.tint && state.tint.bg);
+    const activeColor = s.lyrics_active_color || "var(--ls-sb-fg)";
+    const dimColor = s.lyrics_active_color
+      ? hexToRgba(s.lyrics_active_color, inactiveOp)
+      : isTinted
+        ? "rgba(255, 255, 255, " + inactiveOp.toFixed(2) + ")"
+        : "rgba(var(--spice-rgb-text, 255, 255, 255), " + inactiveOp.toFixed(2) + ")";
+
+    card.setAttribute("data-align", s.lyrics_align);
+    card.style.setProperty("--ls-sb-lyrics-font", lyricsFont);
+    card.style.setProperty("--ls-sb-lyrics-scale", (s.sidebar_font_size / 100).toFixed(2));
+    card.style.setProperty("--ls-sb-lyrics-weight", String(s.lyrics_font_weight));
+    card.style.setProperty("--ls-sb-lyrics-line-height", (s.lyrics_line_height / 100).toFixed(2));
+    card.style.setProperty("--ls-sb-lyrics-letter-spacing", (s.lyrics_letter_spacing / 1000).toFixed(3) + "em");
+    card.style.setProperty("--ls-sb-lyrics-align", s.lyrics_align);
+    card.style.setProperty("--ls-sb-active-color", activeColor);
+    card.style.setProperty("--ls-sb-dim-color", dimColor);
+    card.style.setProperty("--ls-sb-inactive-opacity", inactiveOp.toFixed(2));
+    card.style.setProperty("--ls-sb-past-opacity", pastOp.toFixed(2));
+    card.style.setProperty("--ls-sb-tr-font", trFont);
+    card.style.setProperty("--ls-sb-tr-scale", (s.translation_font_size / 100).toFixed(2) + "em");
+    card.style.setProperty("--ls-sb-tr-weight", String(s.translation_font_weight));
+    card.style.setProperty("--ls-sb-tr-style", s.translation_italic ? "italic" : "normal");
+    card.style.setProperty("--ls-sb-tr-color", s.translation_color || activeColor);
+    card.style.setProperty("--ls-sb-tr-opacity", (s.translation_opacity / 100).toFixed(2));
+    card.style.setProperty("--ls-sb-tr-gap", s.translation_spacing + "px");
+  }
+
+  function updateSidebarExpandedHeight() {
+    const card = state.cardEl;
+    if (!card) return;
+    card.classList.toggle("lyricsync-sb--expanded", Boolean(state.expanded));
+    const sidebar = state.sidebarEl;
+    const sbHeight = sidebar ? sidebar.clientHeight : 0;
+    if (sbHeight > 160) {
+      const halfPx = Math.max(260, Math.round(sbHeight * 0.5));
+      card.style.setProperty("--ls-sb-expanded-height", halfPx + "px");
+    } else {
+      card.style.removeProperty("--ls-sb-expanded-height");
+    }
+  }
+
+  function updateSidebarStyleFields(partial, immediateSave) {
+    state.style = normalizeLyricsStyle(Object.assign({}, state.style, partial));
+    applyCardStyleVars();
+
+    if (typeof window !== "undefined" && typeof CustomEvent === "function") {
+      try {
+        window.dispatchEvent(
+          new CustomEvent(SETTINGS_SYNC_EVENT, {
+            detail: { style: state.style, _source: "sidebar" },
+          })
+        );
+      } catch (_) {
+        // ignore
+      }
+    }
+
+    if (state.styleSaveTimer !== null) {
+      clearTimeout(state.styleSaveTimer);
+      state.styleSaveTimer = null;
+    }
+
+    const persist = () => {
+      state.styleSaveTimer = null;
+      agentRequest("POST", "/settings", { style: state.style }).then((res) => {
+        if (!res || !res.ok || !res.data || !res.data.style) return;
+        state.style = normalizeLyricsStyle(res.data.style);
+        applyCardStyleVars();
+      });
+    };
+
+    if (immediateSave) {
+      persist();
+    } else {
+      state.styleSaveTimer = setTimeout(persist, 220);
+    }
   }
 
   // ============================================================================
@@ -1238,7 +1595,13 @@
         (state.viewKind === "synced" || state.viewKind === "static")
     );
 
-    if (weHaveWordUpgrade || weHaveTranslationUpgrade) {
+    if (
+      weHaveWordUpgrade ||
+      weHaveTranslationUpgrade ||
+      hasCustomSidebarStyle() ||
+      state.expanded ||
+      state.showStylePanel
+    ) {
       if (state.replacedNativeEl && state.replacedNativeEl !== nativeCard) {
         restoreReplacedNativeCard();
       }
@@ -1424,7 +1787,22 @@
     }
 
     setSidebarVisible(true);
-    updateCardVisibilityAndRender();
+    updateSidebarExpandedHeight();
+    applyCardStyleVars();
+
+    // Avoid wiping DOM (and interrupting sliders/typing) on benign sidebar mutations
+    // when our card is already visible and rendered.
+    const alreadyRendered =
+      !card.classList.contains("lyricsync-sb--hidden") && card.childNodes.length > 0;
+    if (alreadyRendered) {
+      const dup = evaluateDuplicationPolicy(state.sidebarEl);
+      if (!dup.showOurCard) {
+        card.classList.add("lyricsync-sb--hidden");
+        stopKaraokeLoop();
+      }
+    } else {
+      updateCardVisibilityAndRender();
+    }
   }
 
   function scheduleReconcile() {
@@ -1628,7 +2006,7 @@
   // Render Compact Sidebar Card DOM (Zero JSX / Zero React Dependency)
   // ============================================================================
 
-  function createExpandSvg() {
+  function createExpandSvg(isExpanded) {
     const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
     svg.setAttribute("width", "14");
     svg.setAttribute("height", "14");
@@ -1638,10 +2016,375 @@
     const path = document.createElementNS("http://www.w3.org/2000/svg", "path");
     path.setAttribute(
       "d",
-      "M9.5 1a.75.75 0 0 0 0 1.5h2.94L8.22 6.72a.75.75 0 1 0 1.06 1.06l4.22-4.22V6.5a.75.75 0 0 0 1.5 0V1.75a.75.75 0 0 0-.75-.75H9.5zM6.5 15a.75.75 0 0 0 0-1.5H3.56l4.22-4.22a.75.75 0 1 0-1.06-1.06L2.5 12.44V9.5a.75.75 0 0 0-1.5 0v4.75c0 .414.336.75.75.75H6.5z"
+      isExpanded
+        ? "M14.78 1.22a.75.75 0 0 1 0 1.06L11.56 5.5H14.5a.75.75 0 0 1 0 1.5H9.75A.75.75 0 0 1 9 6.25V1.5a.75.75 0 0 1 1.5 0v2.94l3.22-3.22a.75.75 0 0 1 1.06 0zM1.22 14.78a.75.75 0 0 1 0-1.06l3.22-3.22H1.5a.75.75 0 0 1 0-1.5h4.75a.75.75 0 0 1 .75.75v4.75a.75.75 0 0 1-1.5 0v-2.94l-3.22 3.22a.75.75 0 0 1-1.06 0z"
+        : "M9.5 1a.75.75 0 0 0 0 1.5h2.94L8.22 6.72a.75.75 0 1 0 1.06 1.06l4.22-4.22V6.5a.75.75 0 0 0 1.5 0V1.75a.75.75 0 0 0-.75-.75H9.5zM6.5 15a.75.75 0 0 0 0-1.5H3.56l4.22-4.22a.75.75 0 1 0-1.06-1.06L2.5 12.44V9.5a.75.75 0 0 0-1.5 0v4.75c0 .414.336.75.75.75H6.5z"
     );
     svg.appendChild(path);
     return svg;
+  }
+
+  function formatSingleProviderFooter() {
+    if (state.attribution && state.attribution.provider_name) {
+      const rawProv = String(state.attribution.provider_name).trim();
+      if (rawProv) {
+        return /^lyrics\s+from\s+/i.test(rawProv) ? rawProv : "Lyrics from " + rawProv;
+      }
+    }
+    const base = (state.sourceLabel || "").trim();
+    if (!base) return "";
+    if (base === "Local AI") {
+      if (state.publishStatus.kind === "published") return "Local AI \u00B7 Published to LRCLIB";
+      if (state.publishStatus.kind === "publishing") return "Local AI \u00B7 Publishing\u2026";
+      return "Local AI";
+    }
+    if (/^lyrics\s+from\s+/i.test(base)) return base;
+    return "Lyrics from " + base;
+  }
+
+  function updateExpandButtonUi() {
+    const btn = state.expandBtnEl;
+    if (!btn) return;
+    btn.textContent = "";
+    btn.appendChild(createExpandSvg(state.expanded));
+    const label = state.expanded ? "Collapse lyrics" : "Expand lyrics to half height";
+    btn.title = label;
+    btn.setAttribute("aria-label", label);
+    btn.setAttribute("aria-expanded", state.expanded ? "true" : "false");
+    btn.classList.toggle("lyricsync-sb-icon-btn--active", Boolean(state.expanded));
+  }
+
+  function buildSidebarStylePanel() {
+    const panel = document.createElement("div");
+    panel.className = "lyricsync-sb-style-panel";
+    panel.setAttribute("aria-label", "Text and translation style settings");
+
+    const s = state.style;
+
+    function addGroupTitle(text) {
+      const el = document.createElement("div");
+      el.className = "lyricsync-sb-style-group-title";
+      el.textContent = text;
+      panel.appendChild(el);
+    }
+
+    function addRow(labelText, buildCtrl) {
+      const row = document.createElement("div");
+      row.className = "lyricsync-sb-style-row";
+      const lbl = document.createElement("span");
+      lbl.className = "lyricsync-sb-style-label";
+      lbl.textContent = labelText;
+      const ctrl = document.createElement("div");
+      ctrl.className = "lyricsync-sb-style-ctrl";
+      buildCtrl(ctrl);
+      row.appendChild(lbl);
+      row.appendChild(ctrl);
+      panel.appendChild(row);
+      return row;
+    }
+
+    function addRangeRow(labelText, min, max, step, value, formatVal, onVal) {
+      addRow(labelText, (ctrl) => {
+        const input = document.createElement("input");
+        input.type = "range";
+        input.className = "lyricsync-sb-range";
+        input.min = String(min);
+        input.max = String(max);
+        input.step = String(step);
+        input.value = String(value);
+        const readout = document.createElement("span");
+        readout.className = "lyricsync-sb-val";
+        readout.textContent = formatVal(value);
+        input.addEventListener("input", () => {
+          const v = Number(input.value);
+          readout.textContent = formatVal(v);
+          onVal(v);
+        });
+        ctrl.appendChild(input);
+        ctrl.appendChild(readout);
+      });
+    }
+
+    // Lyrics Text group
+    addGroupTitle("Lyrics Text");
+
+    let customLyricsRow = null;
+    addRow("Font", (ctrl) => {
+      const sel = document.createElement("select");
+      sel.className = "lyricsync-sb-select";
+      for (let i = 0; i < FONT_PRESETS.length; i += 1) {
+        const opt = document.createElement("option");
+        opt.value = FONT_PRESETS[i].id;
+        opt.textContent = FONT_PRESETS[i].label;
+        if (FONT_PRESETS[i].id === s.lyrics_font_family) opt.selected = true;
+        sel.appendChild(opt);
+      }
+      sel.addEventListener("change", () => {
+        updateSidebarStyleFields({ lyrics_font_family: sel.value }, true);
+        if (customLyricsRow) {
+          customLyricsRow.style.display = sel.value === "custom" ? "flex" : "none";
+        }
+      });
+      ctrl.appendChild(sel);
+    });
+
+    customLyricsRow = addRow("Custom", (ctrl) => {
+      const inp = document.createElement("input");
+      inp.type = "text";
+      inp.className = "lyricsync-sb-input";
+      inp.placeholder = "e.g. Rubik, Arial";
+      inp.value = s.lyrics_custom_font || "";
+      inp.addEventListener("input", () => {
+        updateSidebarStyleFields({ lyrics_custom_font: inp.value }, false);
+      });
+      ctrl.appendChild(inp);
+    });
+    customLyricsRow.style.display = s.lyrics_font_family === "custom" ? "flex" : "none";
+
+    addRangeRow("Mini Size", 70, 160, 5, s.sidebar_font_size, (v) => v + "%", (v) => {
+      updateSidebarStyleFields({ sidebar_font_size: v }, false);
+    });
+    addRangeRow("Main Size", 70, 180, 5, s.lyrics_font_size, (v) => v + "%", (v) => {
+      updateSidebarStyleFields({ lyrics_font_size: v }, false);
+    });
+
+    addRow("Weight", (ctrl) => {
+      const sel = document.createElement("select");
+      sel.className = "lyricsync-sb-select";
+      const opts = [
+        [400, "Regular (400)"],
+        [500, "Medium (500)"],
+        [600, "SemiBold (600)"],
+        [700, "Bold (700)"],
+        [800, "ExtraBold (800)"],
+      ];
+      for (let i = 0; i < opts.length; i += 1) {
+        const opt = document.createElement("option");
+        opt.value = String(opts[i][0]);
+        opt.textContent = opts[i][1];
+        if (opts[i][0] === s.lyrics_font_weight) opt.selected = true;
+        sel.appendChild(opt);
+      }
+      sel.addEventListener("change", () => {
+        updateSidebarStyleFields({ lyrics_font_weight: Number(sel.value) }, true);
+      });
+      ctrl.appendChild(sel);
+    });
+
+    addRow("Align", (ctrl) => {
+      const seg = document.createElement("div");
+      seg.className = "lyricsync-sb-seg";
+      const aligns = [
+        ["left", "Left"],
+        ["center", "Center"],
+        ["right", "Right"],
+      ];
+      const btns = [];
+      for (let i = 0; i < aligns.length; i += 1) {
+        const code = aligns[i][0];
+        const b = document.createElement("button");
+        b.type = "button";
+        b.className =
+          "lyricsync-sb-seg-btn" + (s.lyrics_align === code ? " lyricsync-sb-seg-btn--active" : "");
+        b.textContent = aligns[i][1];
+        b.addEventListener("click", () => {
+          updateSidebarStyleFields({ lyrics_align: code }, true);
+          for (let j = 0; j < btns.length; j += 1) {
+            btns[j].classList.toggle("lyricsync-sb-seg-btn--active", aligns[j][0] === code);
+          }
+        });
+        btns.push(b);
+        seg.appendChild(b);
+      }
+      ctrl.appendChild(seg);
+    });
+
+    addRangeRow("Line Height", 115, 200, 5, s.lyrics_line_height, (v) => (v / 100).toFixed(2), (v) => {
+      updateSidebarStyleFields({ lyrics_line_height: v }, false);
+    });
+
+    addRow("Color", (ctrl) => {
+      const col = document.createElement("input");
+      col.type = "color";
+      col.className = "lyricsync-sb-color";
+      col.value = s.lyrics_active_color || "#ffffff";
+      const rst = document.createElement("button");
+      rst.type = "button";
+      rst.className = "lyricsync-sb-btn";
+      rst.style.padding = "2px 8px";
+      rst.style.fontSize = "0.66rem";
+      rst.textContent = s.lyrics_active_color ? "Reset" : "Theme";
+      col.addEventListener("input", () => {
+        rst.textContent = "Reset";
+        updateSidebarStyleFields({ lyrics_active_color: col.value }, false);
+      });
+      rst.addEventListener("click", () => {
+        col.value = "#ffffff";
+        rst.textContent = "Theme";
+        updateSidebarStyleFields({ lyrics_active_color: "" }, true);
+      });
+      ctrl.appendChild(col);
+      ctrl.appendChild(rst);
+    });
+
+    addRangeRow("Inactive", 15, 85, 5, s.lyrics_inactive_opacity, (v) => v + "%", (v) => {
+      updateSidebarStyleFields({ lyrics_inactive_opacity: v }, false);
+    });
+
+    // Translation group
+    addGroupTitle("Translation");
+
+    let customTrRow = null;
+    addRow("Font", (ctrl) => {
+      const sel = document.createElement("select");
+      sel.className = "lyricsync-sb-select";
+      const sameOpt = document.createElement("option");
+      sameOpt.value = "same";
+      sameOpt.textContent = "Same as Lyrics";
+      if (s.translation_font_family === "same") sameOpt.selected = true;
+      sel.appendChild(sameOpt);
+      for (let i = 0; i < FONT_PRESETS.length; i += 1) {
+        const opt = document.createElement("option");
+        opt.value = FONT_PRESETS[i].id;
+        opt.textContent = FONT_PRESETS[i].label;
+        if (FONT_PRESETS[i].id === s.translation_font_family) opt.selected = true;
+        sel.appendChild(opt);
+      }
+      sel.addEventListener("change", () => {
+        updateSidebarStyleFields({ translation_font_family: sel.value }, true);
+        if (customTrRow) {
+          customTrRow.style.display = sel.value === "custom" ? "flex" : "none";
+        }
+      });
+      ctrl.appendChild(sel);
+    });
+
+    customTrRow = addRow("Custom", (ctrl) => {
+      const inp = document.createElement("input");
+      inp.type = "text";
+      inp.className = "lyricsync-sb-input";
+      inp.placeholder = "e.g. Georgia, Segoe UI";
+      inp.value = s.translation_custom_font || "";
+      inp.addEventListener("input", () => {
+        updateSidebarStyleFields({ translation_custom_font: inp.value }, false);
+      });
+      ctrl.appendChild(inp);
+    });
+    customTrRow.style.display = s.translation_font_family === "custom" ? "flex" : "none";
+
+    addRangeRow("Size", 50, 120, 2, s.translation_font_size, (v) => v + "%", (v) => {
+      updateSidebarStyleFields({ translation_font_size: v }, false);
+    });
+
+    addRow("Weight", (ctrl) => {
+      const sel = document.createElement("select");
+      sel.className = "lyricsync-sb-select";
+      const opts = [
+        [400, "Regular (400)"],
+        [500, "Medium (500)"],
+        [600, "SemiBold (600)"],
+        [700, "Bold (700)"],
+      ];
+      for (let i = 0; i < opts.length; i += 1) {
+        const opt = document.createElement("option");
+        opt.value = String(opts[i][0]);
+        opt.textContent = opts[i][1];
+        if (opts[i][0] === s.translation_font_weight) opt.selected = true;
+        sel.appendChild(opt);
+      }
+      sel.addEventListener("change", () => {
+        updateSidebarStyleFields({ translation_font_weight: Number(sel.value) }, true);
+      });
+      ctrl.appendChild(sel);
+    });
+
+    addRow("Italic", (ctrl) => {
+      const seg = document.createElement("div");
+      seg.className = "lyricsync-sb-seg";
+      const normBtn = document.createElement("button");
+      normBtn.type = "button";
+      normBtn.className =
+        "lyricsync-sb-seg-btn" + (!s.translation_italic ? " lyricsync-sb-seg-btn--active" : "");
+      normBtn.textContent = "Normal";
+      const itBtn = document.createElement("button");
+      itBtn.type = "button";
+      itBtn.className =
+        "lyricsync-sb-seg-btn" + (s.translation_italic ? " lyricsync-sb-seg-btn--active" : "");
+      itBtn.textContent = "Italic";
+      normBtn.addEventListener("click", () => {
+        updateSidebarStyleFields({ translation_italic: false }, true);
+        normBtn.classList.add("lyricsync-sb-seg-btn--active");
+        itBtn.classList.remove("lyricsync-sb-seg-btn--active");
+      });
+      itBtn.addEventListener("click", () => {
+        updateSidebarStyleFields({ translation_italic: true }, true);
+        itBtn.classList.add("lyricsync-sb-seg-btn--active");
+        normBtn.classList.remove("lyricsync-sb-seg-btn--active");
+      });
+      seg.appendChild(normBtn);
+      seg.appendChild(itBtn);
+      ctrl.appendChild(seg);
+    });
+
+    addRow("Color", (ctrl) => {
+      const col = document.createElement("input");
+      col.type = "color";
+      col.className = "lyricsync-sb-color";
+      col.value = s.translation_color || "#b3b3b3";
+      const rst = document.createElement("button");
+      rst.type = "button";
+      rst.className = "lyricsync-sb-btn";
+      rst.style.padding = "2px 8px";
+      rst.style.fontSize = "0.66rem";
+      rst.textContent = s.translation_color ? "Reset" : "Theme";
+      col.addEventListener("input", () => {
+        rst.textContent = "Reset";
+        updateSidebarStyleFields({ translation_color: col.value }, false);
+      });
+      rst.addEventListener("click", () => {
+        col.value = "#b3b3b3";
+        rst.textContent = "Theme";
+        updateSidebarStyleFields({ translation_color: "" }, true);
+      });
+      ctrl.appendChild(col);
+      ctrl.appendChild(rst);
+    });
+
+    addRangeRow("Opacity", 30, 100, 5, s.translation_opacity, (v) => v + "%", (v) => {
+      updateSidebarStyleFields({ translation_opacity: v }, false);
+    });
+    addRangeRow("Gap", 0, 16, 1, s.translation_spacing, (v) => v + "px", (v) => {
+      updateSidebarStyleFields({ translation_spacing: v }, false);
+    });
+
+    const footerActions = document.createElement("div");
+    footerActions.className = "lyricsync-sb-actions";
+    footerActions.style.justifyContent = "space-between";
+    footerActions.style.marginTop = "4px";
+
+    const resetBtn = document.createElement("button");
+    resetBtn.type = "button";
+    resetBtn.className = "lyricsync-sb-btn";
+    resetBtn.textContent = "Reset";
+    resetBtn.addEventListener("click", () => {
+      updateSidebarStyleFields(DEFAULT_LYRICS_STYLE, true);
+      updateCardVisibilityAndRender();
+    });
+
+    const doneBtn = document.createElement("button");
+    doneBtn.type = "button";
+    doneBtn.className = "lyricsync-sb-btn lyricsync-sb-btn--primary";
+    doneBtn.textContent = "Done";
+    doneBtn.addEventListener("click", () => {
+      state.showStylePanel = false;
+      updateCardVisibilityAndRender();
+    });
+
+    footerActions.appendChild(resetBtn);
+    footerActions.appendChild(doneBtn);
+    panel.appendChild(footerActions);
+
+    return panel;
   }
 
   function formatCompactJobLabel(job) {
@@ -1698,6 +2441,7 @@
     }
 
     card.classList.remove("lyricsync-sb--hidden");
+    updateSidebarExpandedHeight();
     applyCardTint();
     renderCardContents(card);
 
@@ -1840,7 +2584,8 @@
     state.activeLineIndex = -1;
     state.lastPaintedPosMs = -1;
 
-    // Compact header (`Lyrics` + tiny status badge + click-to-expand button)
+    // Clean header (`Lyrics` + `Aa` style toggle + half-height expand/collapse button;
+    // no duplicate provider badge — provider attribution renders once in `.lyricsync-sb-footer`).
     const header = document.createElement("div");
     header.className = "lyricsync-sb-header";
 
@@ -1852,36 +2597,57 @@
     title.textContent = "Lyrics";
     headerLeft.appendChild(title);
 
-    const badgeInfo = formatCompactBadge();
-    if (badgeInfo.text) {
-      const badge = document.createElement("span");
-      badge.className =
-        "lyricsync-sb-badge" + (badgeInfo.accent ? " lyricsync-sb-badge--accent" : "");
-      badge.textContent = badgeInfo.text;
-      badge.title = badgeInfo.text;
-      headerLeft.appendChild(badge);
-    }
+    const headerActions = document.createElement("div");
+    headerActions.className = "lyricsync-sb-header-actions";
+
+    const styleBtn = document.createElement("button");
+    styleBtn.type = "button";
+    styleBtn.className =
+      "lyricsync-sb-icon-btn" + (state.showStylePanel ? " lyricsync-sb-icon-btn--active" : "");
+    styleBtn.textContent = "Aa";
+    styleBtn.title = "Text and translation style settings";
+    styleBtn.setAttribute("aria-label", "Text and translation style settings");
+    styleBtn.setAttribute("aria-expanded", state.showStylePanel ? "true" : "false");
+    styleBtn.addEventListener("click", () => {
+      state.showStylePanel = !state.showStylePanel;
+      updateCardVisibilityAndRender();
+    });
+    state.styleBtnEl = styleBtn;
 
     const expandBtn = document.createElement("button");
     expandBtn.type = "button";
     expandBtn.className = "lyricsync-sb-icon-btn";
-    expandBtn.title = "Open full LyricSync view";
-    expandBtn.setAttribute("aria-label", "Open full LyricSync view");
-    expandBtn.appendChild(createExpandSvg());
+    state.expandBtnEl = expandBtn;
+    updateExpandButtonUi();
     expandBtn.addEventListener("click", () => {
-      if (
-        typeof Spicetify !== "undefined" &&
-        Spicetify.Platform &&
-        Spicetify.Platform.History &&
-        typeof Spicetify.Platform.History.push === "function"
-      ) {
-        Spicetify.Platform.History.push(APP_ROUTE);
+      state.expanded = !state.expanded;
+      updateSidebarExpandedHeight();
+      updateExpandButtonUi();
+      if (state.expanded && state.cardEl && typeof state.cardEl.scrollIntoView === "function") {
+        setTimeout(() => {
+          try {
+            state.cardEl.scrollIntoView({ behavior: "smooth", block: "end" });
+          } catch (_) {
+            // ignore
+          }
+          if (state.activeLineIndex >= 0) {
+            scrollActiveLineWithinCard(state.activeLineIndex);
+          }
+        }, 60);
+      } else if (state.activeLineIndex >= 0) {
+        setTimeout(() => scrollActiveLineWithinCard(state.activeLineIndex), 60);
       }
     });
 
+    headerActions.appendChild(styleBtn);
+    headerActions.appendChild(expandBtn);
     header.appendChild(headerLeft);
-    header.appendChild(expandBtn);
+    header.appendChild(headerActions);
     card.appendChild(header);
+
+    if (state.showStylePanel) {
+      card.appendChild(buildSidebarStylePanel());
+    }
 
     // Inline active sync progress strip (keeps card super compact)
     if (state.jobState) {
@@ -2066,13 +2832,11 @@
       state.scrollContainerEl = body;
       card.appendChild(body);
 
-      if (state.attribution && state.attribution.provider_name) {
+      const providerFooterText = formatSingleProviderFooter();
+      if (providerFooterText) {
         const footer = document.createElement("div");
         footer.className = "lyricsync-sb-footer";
-        const rawProv = String(state.attribution.provider_name).trim();
-        footer.textContent = /^lyrics\s+from\s+/i.test(rawProv)
-          ? rawProv
-          : "Lyrics from " + rawProv;
+        footer.textContent = providerFooterText;
         card.appendChild(footer);
       }
 
@@ -2124,6 +2888,14 @@
         syncBtn.addEventListener("click", () => handleManualSync(false));
         actions.appendChild(syncBtn);
         card.appendChild(actions);
+      }
+
+      const staticProviderFooter = formatSingleProviderFooter();
+      if (staticProviderFooter) {
+        const footer = document.createElement("div");
+        footer.className = "lyricsync-sb-footer";
+        footer.textContent = staticProviderFooter;
+        card.appendChild(footer);
       }
       return;
     }
@@ -2664,6 +3436,10 @@
       ) {
         state.translateTargetLang = sRes.data.translate_target_lang.trim().toLowerCase();
       }
+      if (sRes.data.style && typeof sRes.data.style === "object") {
+        state.style = normalizeLyricsStyle(sRes.data.style);
+        applyCardStyleVars();
+      }
     }
 
     const resolveRes = await agentRequest("POST", "/resolve", {
@@ -2800,6 +3576,7 @@
 
     if (typeof ResizeObserver === "function") {
       const ro = new ResizeObserver(() => {
+        updateSidebarExpandedHeight();
         scheduleReconcile();
       });
       ro.observe(sidebar);
@@ -2833,6 +3610,32 @@
     }
 
     injectStyles();
+
+    // Load persisted style & translation settings early so native fullscreen/cinema lyrics
+    // also inherit the user's typography even before the right sidebar is opened.
+    discoverAgentPort(false).then((disc) => {
+      if (!disc || !disc.ok) return;
+      state.agentReady = true;
+      agentRequest("GET", "/settings", null).then((sRes) => {
+        if (!sRes || !sRes.ok || !sRes.data) return;
+        if (typeof sRes.data.auto_sync_enabled === "boolean") {
+          state.autoSyncEnabled = sRes.data.auto_sync_enabled;
+        }
+        if (typeof sRes.data.translate_enabled === "boolean") {
+          state.translateEnabled = sRes.data.translate_enabled;
+        }
+        if (
+          typeof sRes.data.translate_target_lang === "string" &&
+          sRes.data.translate_target_lang.trim()
+        ) {
+          state.translateTargetLang = sRes.data.translate_target_lang.trim().toLowerCase();
+        }
+        if (sRes.data.style && typeof sRes.data.style === "object") {
+          state.style = normalizeLyricsStyle(sRes.data.style);
+          applyCardStyleVars();
+        }
+      });
+    });
 
     if (!ensureSidebarAttached()) {
       let tries = 0;
@@ -2877,7 +3680,7 @@
     if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
       window.addEventListener(SETTINGS_SYNC_EVENT, (ev) => {
         const data = ev && ev.detail;
-        if (!data || typeof data !== "object") return;
+        if (!data || typeof data !== "object" || data._source === "sidebar") return;
         const prevEnabled = state.translateEnabled;
         const prevLang = state.translateTargetLang;
         if (typeof data.auto_sync_enabled === "boolean") {
@@ -2891,6 +3694,10 @@
           data.translate_target_lang.trim()
         ) {
           state.translateTargetLang = data.translate_target_lang.trim().toLowerCase();
+        }
+        if (data.style && typeof data.style === "object") {
+          state.style = normalizeLyricsStyle(data.style);
+          applyCardStyleVars();
         }
         const keyNowReady =
           state.translateEnabled &&
