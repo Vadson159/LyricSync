@@ -146,11 +146,8 @@ try {
         Write-Step "Ожидание сборки релиза в GitHub Actions..."
         $runId = $null
         for ($i = 0; $i -lt 30 -and -not $runId; $i++) {
-            $json = & gh run list --workflow release.yml --branch $tag --limit 1 --json databaseId 2>$null
-            if ($LASTEXITCODE -eq 0 -and $json) {
-                $arr = @($json | ConvertFrom-Json)
-                if ($arr.Count -gt 0) { $runId = $arr[0].databaseId }
-            }
+            $id = & gh run list --workflow release.yml --branch $tag --limit 1 --json databaseId --jq '.[0].databaseId' 2>$null
+            if ($LASTEXITCODE -eq 0 -and $id) { $runId = ([string]$id).Trim() }
             if (-not $runId) { Start-Sleep -Seconds 2 }
         }
         if (-not $runId) {
